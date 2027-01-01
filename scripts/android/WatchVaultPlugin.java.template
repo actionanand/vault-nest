@@ -2,11 +2,13 @@ package __PACKAGE__;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.Log;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -14,6 +16,7 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.tasks.OnFailureListener;
 import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.Tasks;
@@ -58,12 +61,14 @@ import javax.crypto.spec.SecretKeySpec;
 
 @CapacitorPlugin(name = "WatchVault")
 public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMessageReceivedListener {
-  private static final int PROTOCOL_VERSION = 2;
+  private static final int PROTOCOL_VERSION = 3;
   private static final int MAX_ENTRIES = __MAX_ENTRIES__;
   private static final int MAX_PLAINTEXT_BYTES = 70_000;
   private static final int MAX_RESPONSE_BYTES = 1024;
   private static final long PAIR_TIMEOUT_MS = 20_000L;
   private static final long ACK_TIMEOUT_MS = 15_000L;
+  private static final int PAIR_ATTEMPTS = 4;
+  private static final int SNAPSHOT_ATTEMPTS = 3;
   private static final String PATH_PAIR_REQUEST = "/vaultnest/watch/pair/request";
   private static final String PATH_PAIR_KEY = "/vaultnest/watch/pair/public-key";
   private static final String PATH_SYNC = "/vaultnest/watch/sync";
@@ -75,10 +80,24 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
   private static final String PREFERENCES = "vault_nest_watch_trust_v1";
   private static final String PEER_PREFIX = "peer_";
   private static final String KNOWN_WATCHES = "credential_target_nodes";
+  private static final String FORGOTTEN_WATCHES = "forgotten_watch_nodes";
+  private static final String LAST_SEQUENCE = "last_outgoing_sequence";
   private static final SecureRandom RANDOM = new SecureRandom();
+  private static final String LOG_TAG = "VaultNestWearPhone";
   private final Handler handler = new Handler(Looper.getMainLooper());
   private Task<Void> listenerReady;
   private PendingOperation pending;
+
+  private void trace(String stage) {
+    if ((getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+      Log.d(LOG_TAG, stage);
+    }
+  }
+
+  private void traceFailure(String stage, Exception error) {
+    trace(stage + " failed type=" + error.getClass().getSimpleName() +
+      (error instanceof ApiException ? " code=" + ((ApiException) error).getStatusCode() : ""));
+  }
 
   private static final class PendingOperation {
     final String id = UUID.randomUUID().toString();
@@ -89,7 +108,13 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
     final Set<String> pairing = new HashSet<>();
     final Set<String> awaiting = new HashSet<>();
     final Map<String, PublicKey> peers = new HashMap<>();
+    final Map<String, byte[]> envelopes = new HashMap<>();
+    final Set<String> queued = new HashSet<>();
     byte[] plaintext;
+    long sequence;
+    long remoteFloor;
+    int pairAttempts;
+    int snapshotAttempts;
     KeyPair phoneKeys;
     Runnable timeout;
 
@@ -116,6 +141,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
     try {
       listenerReady = Wearable.getMessageClient(getContext()).addListener(this);
     } catch (Exception error) {
+      traceFailure("listener_register", error);
       listenerReady = Tasks.forException(error);
     }
   }
@@ -128,7 +154,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
     try {
       Wearable.getMessageClient(getContext()).removeListener(this);
     } catch (Exception ignored) {
-      // The bridge can outlive an unavailable Google Play services client.
+      traceFailure("listener_remove", ignored);
     }
     super.handleOnDestroy();
   }
@@ -141,6 +167,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
       result.put("connected", !targets.reachable.isEmpty());
       result.put("nodeCount", targets.reachable.size());
       result.put("unreachableNodeCount", targets.offline.size());
+      result.put("offlineWatchIds", new JSONArray(targets.offline));
       int paired = 0;
       for (String nodeId : targets.reachable) {
         if (preferences().contains(PEER_PREFIX + nodeId)) paired++;
@@ -185,16 +212,58 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
         keyStore.load(null);
         if (keyStore.containsAlias(PHONE_WRAP_KEY_ALIAS)) keyStore.deleteEntry(PHONE_WRAP_KEY_ALIAS);
-        Set<String> watchIds = knownWatches();
-        if (!preferences().edit().clear().putStringSet(KNOWN_WATCHES, watchIds).commit()) {
+        SharedPreferences prefs = preferences();
+        SharedPreferences.Editor edit = prefs.edit().remove("phone_public").remove("phone_private");
+        for (String key : prefs.getAll().keySet()) if (key.startsWith(PEER_PREFIX)) edit.remove(key);
+        if (!edit.commit()) {
           throw new IllegalStateException("Could not persist Watch Vault trust reset.");
         }
         JSObject result = new JSObject();
         result.put("success", true);
         call.resolve(result);
       } catch (Exception error) {
+        traceFailure("trust_reset", error);
         call.reject("Watch trust could not be reset.");
       }
+    });
+  }
+
+  @PluginMethod
+  public void forgetOffline(PluginCall call) {
+    JSArray ids = call.getArray("watchIds", new JSArray());
+    Set<String> confirmed = new HashSet<>();
+    for (int index = 0; index < ids.length(); index++) {
+      Object id = ids.opt(index);
+      if (!(id instanceof String) || ((String) id).isEmpty() || !confirmed.add((String) id)) {
+        call.reject("Refresh Watch Vault and confirm which offline watches to forget.");
+        return;
+      }
+    }
+    handler.post(() -> {
+      if (pending != null || confirmed.isEmpty()) {
+        call.reject("Finish the current operation and refresh Watch Vault before forgetting devices.");
+        return;
+      }
+      discoverTargets(targets -> {
+        if (pending != null || !targets.offline.equals(confirmed)) {
+          call.reject("The offline watches changed. Refresh Watch Vault and confirm again.");
+          return;
+        }
+        Set<String> known = knownWatches();
+        Set<String> forgotten = storedWatchIds(FORGOTTEN_WATCHES);
+        known.removeAll(confirmed);
+        forgotten.addAll(confirmed);
+        SharedPreferences.Editor edit = preferences().edit()
+          .putStringSet(KNOWN_WATCHES, known).putStringSet(FORGOTTEN_WATCHES, forgotten);
+        for (String id : confirmed) edit.remove(PEER_PREFIX + id);
+        if (!edit.commit()) {
+          call.reject("The phone could not save the change to its watch list.");
+          return;
+        }
+        JSObject result = new JSObject();
+        result.put("forgottenCount", confirmed.size());
+        call.resolve(result);
+      }, error -> call.reject("Watch discovery failed. Refresh Watch Vault and retry."));
     });
   }
 
@@ -206,18 +275,28 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
       Tasks.whenAll(reachable, all).addOnSuccessListener(ignored -> {
         Set<String> online = new HashSet<>();
         for (Node node : reachable.getResult().getNodes()) online.add(node.getId());
+        online.removeAll(storedWatchIds(FORGOTTEN_WATCHES));
         Set<String> offline = knownWatches();
-        for (Node node : all.getResult().getNodes()) offline.add(node.getId());
         offline.removeAll(online);
+        trace("target_discovery advertised=" + all.getResult().getNodes().size() +
+          " reachable=" + online.size() + " offline=" + offline.size());
         onFound.accept(new Targets(online, offline));
-      }).addOnFailureListener(onFailure);
+      }).addOnFailureListener(error -> {
+        traceFailure("target_discovery", error);
+        onFailure.onFailure(error);
+      });
     } catch (Exception error) {
+      traceFailure("target_discovery", error);
       onFailure.onFailure(error);
     }
   }
 
   private Set<String> knownWatches() {
-    return new HashSet<>(preferences().getStringSet(KNOWN_WATCHES, Collections.emptySet()));
+    return storedWatchIds(KNOWN_WATCHES);
+  }
+
+  private Set<String> storedWatchIds(String key) {
+    return new HashSet<>(preferences().getStringSet(key, Collections.emptySet()));
   }
 
   private String offlineMessage(Targets targets) {
@@ -239,6 +318,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
     }
     PendingOperation operation = new PendingOperation(call, path, entries.length());
     pending = operation;
+    trace("operation_started count=" + operation.count);
     try {
       JSONObject payload = new JSONObject().put("version", PROTOCOL_VERSION).put("requestId", operation.id);
       if (PATH_SYNC.equals(path)) {
@@ -266,6 +346,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
         error -> fail(operation, "Watch discovery failed. Check Google Play services and reconnect the watch.")
       )).addOnFailureListener(error -> fail(operation, "Watch communication is unavailable. Check Google Play services."));
     } catch (Exception error) {
+      traceFailure("prepare_operation", error);
       fail(operation, "Watch Vault could not prepare the operation.");
     }
   }
@@ -288,6 +369,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
         if (peer == null) operation.pairing.add(nodeId);
         else operation.peers.put(nodeId, peer);
       }
+      trace("targets_identified cached=" + operation.peers.size() + " pairing=" + operation.pairing.size());
       if (operation.pairing.isEmpty()) {
         sendToWatches(operation);
         return;
@@ -299,19 +381,24 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
         .toString().getBytes(StandardCharsets.UTF_8);
       requestPairing(operation, request);
     } catch (Exception error) {
+      traceFailure("key_exchange_prepare", error);
       fail(operation, "Secure watch pairing could not be started. Open both apps and retry.");
     }
   }
 
   private void requestPairing(PendingOperation operation, byte[] request) {
     if (pending != operation || operation.pairing.isEmpty()) return;
+    if (++operation.pairAttempts > PAIR_ATTEMPTS) return;
     try {
       MessageClient messages = Wearable.getMessageClient(getContext());
       for (String nodeId : operation.pairing) {
-        messages.sendMessage(nodeId, PATH_PAIR_REQUEST, request);
+        messages.sendMessage(nodeId, PATH_PAIR_REQUEST, request)
+          .addOnSuccessListener(ignored -> trace("pair_request_queued"))
+          .addOnFailureListener(error -> traceFailure("pair_request_send", error));
       }
-      handler.postDelayed(() -> requestPairing(operation, request), 1000L);
+      handler.postDelayed(() -> requestPairing(operation, request), 2000L);
     } catch (Exception error) {
+      traceFailure("pair_request_send", error);
       fail(operation, "Secure watch pairing could not connect. Reconnect the watch and retry.");
     }
   }
@@ -322,13 +409,15 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
       JSONObject response = operationResponse(operation, bytes);
       byte[] encoded = Base64.decode(response.getString("publicKey"), Base64.NO_WRAP);
       PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(encoded));
+      operation.remoteFloor = Math.max(operation.remoteFloor, readSequence(response, "lastSequence", 0));
       operation.peers.put(nodeId, key);
+      trace("pair_response_processed remaining=" + (operation.pairing.size() - 1));
       operation.pairing.remove(nodeId);
       preferences().edit()
         .putString(PEER_PREFIX + nodeId, Base64.encodeToString(key.getEncoded(), Base64.NO_WRAP)).apply();
       if (operation.pairing.isEmpty()) sendToWatches(operation);
     } catch (Exception error) {
-      // Only the current valid pairing response can advance the operation.
+      traceFailure("pair_response_ignored", error);
     }
   }
 
@@ -346,23 +435,54 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
 
   private void sendToWatches(PendingOperation operation) {
     try {
-      Set<String> watchIds = knownWatches();
-      if (watchIds.addAll(operation.peers.keySet()) &&
-          !preferences().edit().putStringSet(KNOWN_WATCHES, watchIds).commit()) {
-        throw new IllegalStateException("Could not persist target watches.");
+      SharedPreferences prefs = preferences();
+      operation.sequence = Math.addExact(
+        Math.max(prefs.getLong(LAST_SEQUENCE, 0), operation.remoteFloor), 1
+      );
+      byte[] original = operation.plaintext;
+      operation.plaintext = new JSONObject(new String(original, StandardCharsets.UTF_8))
+        .put("sequence", operation.sequence).toString().getBytes(StandardCharsets.UTF_8);
+      Arrays.fill(original, (byte) 0);
+      if (operation.plaintext.length > MAX_PLAINTEXT_BYTES) {
+        fail(operation, "The selected credentials are too large for the watch. Shorten the fields or select fewer items.");
+        return;
       }
-      operation.awaiting.addAll(operation.peers.keySet());
-      setTimeout(operation, ACK_TIMEOUT_MS,
-        "Some watches did not confirm the change. Reconnect them and retry the pending changes.");
+      Set<String> watchIds = knownWatches();
+      watchIds.addAll(operation.peers.keySet());
+      if (!prefs.edit().putStringSet(KNOWN_WATCHES, watchIds).putLong(LAST_SEQUENCE, operation.sequence).commit()) {
+        throw new IllegalStateException("Could not persist target watches or the operation sequence.");
+      }
       for (Map.Entry<String, PublicKey> peer : operation.peers.entrySet()) {
         byte[] encrypted = encrypt(operation.path, operation.plaintext, operation.phoneKeys, peer.getValue());
-        Wearable.getMessageClient(getContext()).sendMessage(peer.getKey(), operation.path, encrypted)
-          .addOnFailureListener(error -> fail(operation,
-            "A watch disconnected during sync. Some changes may already be saved. Reconnect all watches and retry."));
+        trace("snapshot_encrypted bytes=" + encrypted.length);
+        operation.envelopes.put(peer.getKey(), encrypted);
       }
+      operation.awaiting.addAll(operation.envelopes.keySet());
+      setTimeout(operation, ACK_TIMEOUT_MS,
+        "Some watches did not confirm the change. Reconnect them and retry the pending changes.");
+      sendSnapshots(operation);
     } catch (Exception error) {
+      traceFailure("snapshot_prepare", error);
       fail(operation, "Watch Vault could not send or record the operation. Reconnect the watches and retry.");
     }
+  }
+
+  private void sendSnapshots(PendingOperation operation) {
+    if (pending != operation || operation.awaiting.isEmpty()) return;
+    if (++operation.snapshotAttempts > SNAPSHOT_ATTEMPTS) return;
+    for (String nodeId : operation.awaiting) {
+      try {
+        Wearable.getMessageClient(getContext()).sendMessage(nodeId, operation.path, operation.envelopes.get(nodeId))
+          .addOnSuccessListener(ignored -> {
+            if (pending == operation) operation.queued.add(nodeId);
+            trace("snapshot_queued");
+          })
+          .addOnFailureListener(error -> traceFailure("snapshot_send", error));
+      } catch (Exception error) {
+        traceFailure("snapshot_send", error);
+      }
+    }
+    handler.postDelayed(() -> sendSnapshots(operation), 3000L);
   }
 
   @Override
@@ -382,7 +502,14 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
 
   private void setTimeout(PendingOperation operation, long duration, String message) {
     if (operation.timeout != null) handler.removeCallbacks(operation.timeout);
-    operation.timeout = () -> fail(operation, message);
+    operation.timeout = () -> {
+      trace("deadline pairing=" + operation.pairing.size() + " awaiting=" + operation.awaiting.size());
+      if (!operation.awaiting.isEmpty() && Collections.disjoint(operation.awaiting, operation.queued)) {
+        fail(operation, "Could not queue the Watch Vault transfer. Reconnect the watch and retry.");
+      } else {
+        fail(operation, message);
+      }
+    };
     handler.postDelayed(operation.timeout, duration);
   }
 
@@ -408,7 +535,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
     try {
       acknowledge(operation, nodeId, operationResponse(operation, bytes));
     } catch (Exception error) {
-      // A delayed or malformed acknowledgement cannot complete the pending operation.
+      traceFailure("acknowledgement_ignored", error);
     }
   }
 
@@ -423,7 +550,12 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
   }
 
   private void acknowledge(PendingOperation operation, String nodeId, JSONObject response) throws Exception {
+    if (readSequence(response, "sequence", 1) != operation.sequence) return;
     String status = (String) response.get("status");
+    if ("stale".equals(status)) {
+      fail(operation, "The watch has a newer change. Sync again to reconnect and send the current selection.");
+      return;
+    }
     if ("rejected".equals(status)) {
       fail(operation, "A watch could not save this change. Open Vault Nest on the watch and retry.");
       return;
@@ -432,6 +564,7 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
       return;
     }
     operation.awaiting.remove(nodeId);
+    trace("acknowledgement_confirmed count=" + operation.count + " remaining=" + operation.awaiting.size());
     if (!operation.awaiting.isEmpty()) return;
     finish(operation);
     JSObject result = new JSObject();
@@ -439,6 +572,16 @@ public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMe
     result.put("count", operation.count);
     result.put("nodeCount", operation.peers.size());
     operation.call.resolve(result);
+  }
+
+  private long readSequence(JSONObject payload, String field, long minimum) throws Exception {
+    Object value = payload.get(field);
+    if (!(value instanceof Integer) && !(value instanceof Long)) {
+      throw new IllegalArgumentException("Invalid operation sequence");
+    }
+    long sequence = ((Number) value).longValue();
+    if (sequence < minimum) throw new IllegalArgumentException("Invalid operation sequence");
+    return sequence;
   }
 
   private byte[] encrypt(String path, byte[] plaintext, KeyPair ownKeys, PublicKey peer) throws Exception {

@@ -37,6 +37,16 @@ object WatchWirePayload {
         WatchPayloadValidator.validate(WatchProtocol.VERSION, entries, maximum)
         return entries
     }
+
+    fun sequence(payload: JSONObject): Long {
+        val sequence = when (val value = payload.get("sequence")) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> throw IllegalArgumentException("Invalid snapshot sequence")
+        }
+        require(sequence > 0) { "Invalid snapshot sequence" }
+        return sequence
+    }
 }
 
 object WatchPayloadValidator {

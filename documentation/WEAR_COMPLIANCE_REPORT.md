@@ -1,6 +1,116 @@
 # Vault Nest Wear OS 1.0.22 release validation
 
-## Release decision
+## Current release-blocker work based on 4a27428
+
+Reviewed checkout `4a27428` on `fix/wear-compliance-validation`. The Android app remains
+28 / `1.0.22` and Wear remains 2010 / `1.0.22-wear.1`. The local changes use wire version 3
+and the existing release version files and CI workflows. The artifacts were signed locally for
+verification. They are not Play-delivered builds.
+
+The hybrid vault has independent limits of 15 read-only phone credentials and five watch-only
+passwords, for a total of 20. Phone sharing supports a password alone or with its username.
+Watch-only passwords remain PIN-protected and can be generated, saved under a preset or custom
+label, renamed, regenerated with confirmation, revealed, copied, and deleted with confirmation.
+The first-save storage notice explains permanent loss on uninstall, app data clear, or factory
+reset and remains accessible afterwards. There is no automatic backup or reverse synchronization
+for watch-only records.
+
+### Transfer diagnosis
+
+The earlier checkout reported both pairing and acknowledgement timeouts. Instrumenting the
+reviewed transport without changing its wire behavior verified a 15-entry transfer with a
+3,116-byte encrypted snapshot through discovery, pairing, encryption, queueing, decryption,
+persistence and the final acknowledgement. The same run confirmed 1, 5 and 10 entries. This
+rules out a fixed 15-entry or 3 KB limit.
+
+The post-restart failure reproduced at the transport boundary. Capability discovery returned
+one reachable node, and Play services accepted three encrypted sends followed by four small
+pairing sends on a manual retry. The watch listener received none of them. ADB showed the
+pairing assistant's phone forward from host TCP 55926 to guest TCP 5601, with the watch's
+TCP 5601 reverse missing. Restoring that reverse to TCP 55926 without unpairing recovered
+pairing and a 15-entry sync. The app did not need a larger payload budget or timeout.
+[Android Studio Wear pairing bridge](https://android.googlesource.com/platform/tools/adt/idea/+/82f891785736402ce09c27e7df929d7bda43aff0/wear-pairing/src/com/android/tools/idea/wearpairing/WearPairingManager.kt)
+
+Both endpoints now observe the asynchronous send results. Debug logs contain stage names,
+counts, sizes and failure types or status codes. They contain no payloads, passwords, keys, or
+node IDs. The phone retries queueing within the existing deadlines and reserves a durable
+sequence before transmission. The watch checks the sequence before writing and acknowledges an
+exact duplicate after confirmed persistence without rewriting the vault. Clear follows the
+same ordering as snapshots. The confirmed time only changes after all targeted watches reply.
+[Google Play services MessageClient](https://developers.google.com/android/reference/com/google/android/gms/wearable/MessageClient)
+
+**Forget offline watches** requires acknowledgment that existing copies remain on the absent
+devices. It rechecks the previously shown offline set before changing the phone's target list.
+Temporary disconnection still leaves the operation pending. Trust reset keeps the target list,
+exclusions, and outgoing sequence. Backgrounding immediately masks the detail and generator
+preview, independently of the optional PIN. Regeneration explains that it changes only the
+saved watch copy.
+
+### Current build evidence
+
+The API 36 Pixel 8 and Wear OS Large Round AVDs ran same-signature isolated debug QA apps
+with redacted stage logging. The production-scope APKs and AABs were separately inspected.
+The current evidence and redacted logs are in `tmp/wear-compliance/blocker/current/`.
+The baseline transport trace is in its sibling `trace/` directory.
+
+- **PASS** 23 Angular tests, 15 Kotlin JVM tests, 10 Wear instrumentation tests, and three
+  backup and migration tests. Angular lint, the production web build, the Wear quality contract
+  checks and `git diff --check` passed. The web build reported stylesheet budget warnings.
+- **PASS** The signed APKs and AABs match package `com.actionanand.vaultnest.app`, target API
+  36 and use the same QA certificate. Bundletool accepted both bundles. Wear declares
+  `standalone=true`, declares the watch feature, preserves ARM64 and x86-64, and excludes
+  the screenshot and instrumentation code and data. The final checksums are in
+  `tmp/wear-compliance/blocker/current/release.sha256`.
+- **PASS** The phone UI confirmed 1, 5, 10 and 15 entries. The watch UI showed 15 synced
+  plus 5 local entries. A second 15-entry synchronization passed with the watch activity
+  backgrounded. A third passed after both emulators rebooted and the ADB bridge was restored.
+- **FAIL reproduced** Immediately after that reboot, before restoring the bridge, the watch
+  received neither the encrypted snapshot nor a fresh pairing request. The phone reported an
+  unconfirmed operation. Restoring the missing emulator mapping recovered the same transfer.
+- **PASS** Editing and removing a synchronized credential on the phone updated the live watch
+  to the new title and then to 14 synced. Re-adding a selection and clearing all 15 left the
+  watch at zero synced and five watch-only passwords. Relaunch still required the Watch PIN.
+  The preceding phone trust reset and re-pairing also retained the five watch-only records.
+- **PASS** With the isolated watch endpoint disabled and its radios off, removing the last
+  selection left an empty snapshot pending. The confirmed time stayed fixed through the
+  failure and phone process restart. Enabling the endpoint and reconnecting allowed the
+  empty snapshot to complete. The five local records remained.
+- **PASS** A synthetic previously targeted orphan blocked the existing reachable test watch.
+  Confirming **Forget offline watches** through the disclosure unblocked a live transfer to
+  the reachable watch. Testing with a second physical watch or a newly paired replacement
+  was **NOT TESTED**.
+- **PASS** Repository instrumentation verified that duplicate operations do not write again,
+  delayed snapshots cannot undo a newer clear after a restart, and the same interrupted
+  operation can resume. The test compares the watch-only records across clears.
+- **PASS** A separately identified paired QA app accepted a real phone snapshot with the
+  PIN preference off. A password revealed in its detail screen was already masked upon
+  return from Home at the first inspection, 6.57 seconds after the reveal. Leaving the detail
+  open separately retained the ten-second timeout.
+- **PASS** A fresh isolated install completed its first launch, PIN creation and confirmation,
+  password generation, first-save notice, reveal, copy action, lock on Home, PIN unlock, rename
+  and confirmed regeneration with Wi-Fi and Bluetooth off. After an emulator reboot, both radios
+  were still off, the PIN gate appeared, and the renamed entry reopened. Confirmed deletion
+  returned the local vault to 0 / 5. The same installation was used when resuming after emulator
+  input retries. The copy action was exercised without reading the clipboard contents.
+
+The current Play Store screenshots were retained because their frames contain neither the
+regenerate confirmation nor the offline-watch recovery dialog. The newly built
+`screenshotQa` APK has its own package and no Wear Data Layer listener.
+
+**NOT TESTED** Play-delivered binaries, mixed wire-version operation, and current-build
+comparative performance profiling. Timing and memory figures in the historical sections apply
+only to the earlier emulator build and test conditions.
+
+### Historical results and production gate
+
+The current local paired and standalone release-blocker checks passed. Google Play production
+submission remains **NO-GO** until the latest rejection's artifact and tracks are confirmed,
+unused CI release codes are authorized, and both apps are installed from an authorized Play test
+track and retested. The sections below record earlier candidates and their test results.
+
+---
+
+## Historical release decision before 4a27428
 
 **Hold Play submission.** The repository identifies Wear code 2009 as previously rejected. The
 latest rejection's artifact code and affected tracks still need confirmation in Play Console.
@@ -8,8 +118,9 @@ Before submitting, verify unused release codes, install both apps from authorize
 tracks, and repeat the standalone and paired checks. Vault Nest Wear has never been publicly
 released through Google Play.
 
-The working branch is `fix/wear-compliance-validation` at base commit `8da758a` with local
-changes. The Android version is 28 / `1.0.22`. The Wear variant is 2010 / `1.0.22-wear.1`.
+The earlier working branch `fix/wear-compliance-validation` started at `8da758a`.
+Those changes were reviewed at `4a27428`. The Android version was 28 / `1.0.22`. The Wear variant was
+2010 / `1.0.22-wear.1`.
 The workflows maintain independent counters. The next expected codes are 29 and 2011 if unused.
 
 ## What changed
@@ -146,9 +257,9 @@ most recent reviewer. [Wear OS app quality](https://developer.android.com/docs/q
 
 ## Repository and artifact provenance
 
-The local working branch `fix/wear-compliance-validation` starts at
-`f11a03e927136a2c0e3d4d359549c1becce56674`. Candidate source changes are uncommitted.
-The checkout was clean before the investigation. Read-only public GitHub branch verification
+The historical investigation used `fix/wear-compliance-validation` starting at
+`f11a03e927136a2c0e3d4d359549c1becce56674`. Its original candidate changes were uncommitted
+at the time. The checkout was clean before that investigation. Read-only public GitHub branch verification
 matched the existing remote-tracking refs. No newer Wear code was found on the audited refs.
 
 | Audited branch                  | Local tip | GitHub tip | Wear code in source                  |

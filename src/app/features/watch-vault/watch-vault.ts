@@ -32,6 +32,7 @@ export class WatchVault implements OnInit {
   readonly selectorOpen = signal(false);
   readonly clearOpen = signal(false);
   readonly resetOpen = signal(false);
+  readonly watchesToForget = signal<readonly string[]>([]);
   readonly query = signal('');
   readonly filteredItems = computed(() => {
     const query = this.query().trim().toLocaleLowerCase();
@@ -108,6 +109,7 @@ export class WatchVault implements OnInit {
     this.closeSelector();
     this.clearOpen.set(false);
     this.resetOpen.set(false);
+    this.watchesToForget.set([]);
   }
 
   async confirmClear(): Promise<void> {
@@ -118,5 +120,10 @@ export class WatchVault implements OnInit {
   async confirmReset(): Promise<void> {
     await this.watchVault.resetPairing();
     this.resetOpen.set(false);
+  }
+
+  async confirmForget(): Promise<void> {
+    await this.watchVault.forgetOfflineWatches(this.watchesToForget());
+    this.watchesToForget.set([]);
   }
 }

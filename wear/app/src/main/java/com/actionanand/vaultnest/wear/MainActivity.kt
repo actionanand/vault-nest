@@ -87,6 +87,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: WatchVaultRepository
     private var locked by mutableStateOf(true)
     private var repositoryRevision by mutableStateOf(0)
+    private var revealSession by mutableStateOf<Int?>(null)
+    private var nextRevealSession = 0
     private val repositoryListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         repositoryRevision++
     }
@@ -127,6 +129,7 @@ class MainActivity : ComponentActivity() {
                         repositoryRevision = currentRevision,
                         hasPin = access.hasPin,
                         unlocked = !locked,
+                        revealSession = revealSession,
                         onSetUpPin = { localSetupStarted = true },
                         onLock = { locked = true },
                     )
@@ -137,7 +140,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        revealSession = ++nextRevealSession
         repositoryRevision++
+    }
+
+    override fun onPause() {
+        revealSession = null
+        super.onPause()
     }
 
     override fun onStart() {
@@ -391,6 +400,7 @@ private fun VaultScreen(
     repositoryRevision: Int,
     hasPin: Boolean,
     unlocked: Boolean,
+    revealSession: Int?,
     onSetUpPin: () -> Unit,
     onLock: () -> Unit,
 ) {
@@ -425,6 +435,7 @@ private fun VaultScreen(
         PasswordDetail(
             entry = selected,
             repository = repository,
+            revealSession = revealSession,
             onBack = { selectedId = null },
             onDelete = if (selected.origin == WatchEntryOrigin.WATCH) {
                 {
@@ -449,6 +460,7 @@ private fun VaultScreen(
 
     if (generatorOpen) {
         PasswordGeneratorScreen(
+            revealSession = revealSession,
             saving = saveBusy,
             saveError = saveError,
             needsStorageNotice = !repository.localStorageNoticeAcknowledged(),
@@ -611,6 +623,7 @@ private fun VaultScreen(
 
 @Composable
 private fun PasswordGeneratorScreen(
+    revealSession: Int?,
     saving: Boolean,
     saveError: Boolean,
     needsStorageNotice: Boolean,
@@ -620,7 +633,7 @@ private fun PasswordGeneratorScreen(
     var password by remember { mutableStateOf(WatchPasswordGenerator.generate()) }
     var pendingLabel by rememberSaveable { mutableStateOf<String?>(null) }
     var customOpen by rememberSaveable { mutableStateOf(false) }
-    var showPreview by remember { mutableStateOf(false) }
+    var showPreview by remember(revealSession) { mutableStateOf(false) }
 
     fun saveAs(label: String) {
         if (saving) return
@@ -683,13 +696,13 @@ private fun PasswordGeneratorScreen(
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !saving,
+                enabled = !saving && revealSession != null,
                 onClick = { showPreview = !showPreview },
                 label = { Text(if (showPreview) "Hide preview" else "Preview password") },
                 colors = ChipDefaults.secondaryChipColors(),
             )
         }
-        if (showPreview) {
+        if (revealSession != null && showPreview) {
             item { DetailValue("Generated password", password) }
             item {
                 Chip(
@@ -821,6 +834,7 @@ private fun LocalStorageNotice(onClose: () -> Unit, onConfirm: (() -> Unit)? = n
 private fun PasswordDetail(
     entry: WatchEntry,
     repository: WatchVaultRepository,
+    revealSession: Int?,
     onBack: () -> Unit,
     onDelete: (() -> Unit)?,
 ) {
@@ -828,7 +842,7 @@ private fun PasswordDetail(
         if (isBackground) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black))
         } else {
-            PasswordDetailContent(entry, repository, onBack, onDelete)
+            PasswordDetailContent(entry, repository, revealSession, onBack, onDelete)
         }
     }
 }
@@ -837,11 +851,12 @@ private fun PasswordDetail(
 private fun PasswordDetailContent(
     entry: WatchEntry,
     repository: WatchVaultRepository,
+    revealSession: Int?,
     onBack: () -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
-    var revealed by remember(entry.id, entry.password) { mutableStateOf(false) }
+    var revealed by remember(entry.id, entry.password, revealSession) { mutableStateOf(false) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
     var confirmReplacement by remember(entry.id) { mutableStateOf(false) }
     var renaming by remember(entry.id) { mutableStateOf(false) }
@@ -888,7 +903,7 @@ private fun PasswordDetailContent(
             item { Text("Replace password?", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
             item {
                 Text(
-                    "This replaces the saved password on this watch. The old password cannot be recovered.",
+                    "This replaces the saved password on this watch. The old copy is lost. Your online account password stays the same.",
                     textAlign = TextAlign.Center,
                     fontSize = 12.sp,
                 )
@@ -936,7 +951,7 @@ private fun PasswordDetailContent(
                 color = Color(0xFFAAB8B0),
             )
         }
-        item { DetailValue("Password", if (revealed) entry.password else "••••••••") }
+        item { DetailValue("Password", if (revealSession != null && revealed) entry.password else "••••••••") }
         message?.let { status ->
             item {
                 Text(
@@ -949,6 +964,7 @@ private fun PasswordDetailContent(
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = revealSession != null,
                 onClick = { revealed = !revealed },
                 label = { Text(if (revealed) "Hide password" else "Show for 10 seconds") },
             )

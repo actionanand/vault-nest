@@ -74,7 +74,7 @@ const checks = [
     'Watch-only passwords use encrypted persistence and never enter phone sync',
     sources.watchRepository.includes('fun addWatchEntry(') &&
       sources.watchRepository.includes('encryptAtRest(') &&
-      sources.watchTransport.includes('repository.applyPhoneSnapshot(entries,'),
+      sources.watchTransport.includes('repository.applyOrderedPhoneSnapshot('),
   ],
   [
     'Standalone workflow supports save, reveal, copy, and confirmed local deletion',
@@ -85,7 +85,7 @@ const checks = [
   ],
   [
     'Phone clear preserves watch-only passwords',
-    sources.watchTransport.includes('repository.clearPhoneEntries()') &&
+    sources.watchRepository.includes('if (entries == null) clearPhoneEntries()') &&
       sources.watchSecurity.includes('clearPhoneEntries'),
   ],
   [

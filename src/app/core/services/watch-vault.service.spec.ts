@@ -13,6 +13,7 @@ const native = {
   sync: vi.fn(),
   clear: vi.fn(),
   getStatus: vi.fn(),
+  forgetOffline: vi.fn(),
 };
 
 describe('WatchVaultService', () => {
@@ -111,6 +112,17 @@ describe('WatchVaultService', () => {
     expect(preferences.watchVaultEntryIds).toEqual([item.id]);
     expect(preferences.watchVaultLastSyncedAt).toBe(item.updatedAt);
     expect(service.message()).toBe('Reconnect the watch and try again.');
+  });
+
+  it('forgets only the confirmed targets without claiming a new sync or remote erase', async () => {
+    native.forgetOffline.mockResolvedValue({ forgottenCount: 1 });
+    await service.forgetOfflineWatches(['offline-fixture']);
+    expect(native.forgetOffline).toHaveBeenCalledWith({ watchIds: ['offline-fixture'] });
+    expect(preferences.watchVaultEntryIds).toEqual([item.id]);
+    expect(preferences.watchVaultLastSyncedAt).toBe(item.updatedAt);
+    expect(service.syncRequired()).toBe(true);
+    expect(service.message()).toContain('Their copies remain');
+    expect(native.clear).not.toHaveBeenCalled();
   });
 
   it('restores a pending final removal after restart and sends an empty snapshot', async () => {

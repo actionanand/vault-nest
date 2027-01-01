@@ -176,6 +176,18 @@
       >
         Reset phone-side trust
       </button>
+      @if (watchVault.status().offlineWatchIds; as offline) {
+        @if (offline.length) {
+          <button
+            class="quiet-button"
+            type="button"
+            [disabled]="watchVault.busy()"
+            (click)="watchesToForget.set(offline)"
+          >
+            Forget offline watches
+          </button>
+        }
+      }
     </div>
     @if (!watchVault.status().available) {
       <p class="platform-note">
@@ -271,5 +283,22 @@
     iconName="watch"
     (cancelled)="resetOpen.set(false)"
     (confirmed)="confirmReset()"
+  />
+  <app-confirmation-dialog
+    [open]="watchesToForget().length > 0"
+    dialogId="forget-offline-watches"
+    title="Forget offline watches?"
+    [message]="
+      'This excludes ' +
+      watchesToForget().length +
+      ' offline watch(es) from future sync and clear operations. Credentials already on those watches remain there. Reconnect any watch you still use instead.'
+    "
+    acknowledgementLabel="I understand that forgetting a watch cannot erase its credentials remotely."
+    confirmLabel="Forget offline watches"
+    busyLabel="Forgetting…"
+    [busy]="watchVault.busy()"
+    iconName="watch"
+    (cancelled)="watchesToForget.set([])"
+    (confirmed)="confirmForget()"
   />
 </main>

@@ -28,11 +28,19 @@ encryption:
 The phone's main vault key and master password are never sent to or copied onto the watch.
 Each credential transfer includes its title and password. A username is included only with
 explicit per-credential consent. Separate email, notes, and other phone fields are excluded.
-The first official pair uses wire version 2. The phone sends one operation at a time and waits
-for a matching acknowledgement from each intended watch. Each response carries the application's
-request ID, and the phone checks the responding node. The phone reuses stored public keys for
-known watches. If a watch fails to acknowledge, the next attempt reestablishes trust with that
-watch. An offline target blocks a new transfer.
+The current pair uses wire version 3. The phone persists an increasing sequence before sending any
+snapshot or clear. Pairing returns the watch's last reserved sequence so the phone can resume
+after losing its local counter. The phone waits for a matching request ID, sequence, target node,
+result, and count before reporting success. Play services queue results are recorded separately
+from application acknowledgements.
+
+The watch reserves the sequence durably before applying an authenticated operation and records
+completion after storage succeeds. An older sequence cannot change the vault. The exact duplicate
+of a completed operation is acknowledged without rewriting records. An interrupted operation can
+resume with the same authenticated envelope. The ordering record contains identifiers, a digest
+of the encrypted envelope, and completion state. It contains no credential values or private keys.
+The phone retries the same encrypted envelope within the existing deadline. Snapshots and clears
+remain user-initiated. A timeout leaves the operation pending on the phone.
 If a watch disconnects mid-transfer, the phone leaves the snapshot pending for retry. A failed
 operation can have been applied on some watches. It does not advance the phone's confirmed sync time.
 
@@ -90,3 +98,8 @@ can reestablish trust without erasing the watch vault.
 
 Phone-side **Clear Watch Vault** intentionally deletes synchronized `PHONE` records only. It cannot
 erase watch-created records; those require local confirmation or **Erase Watch Vault**.
+
+**Forget offline watches** removes explicitly confirmed unavailable devices from this phone's
+future sync and clear targets. Their existing watch copies remain. The phone rechecks the exact
+offline set at confirmation, so reconnecting a target cancels the stale confirmation. A normal
+trust reset keeps the target and exclusion lists and the outgoing sequence.

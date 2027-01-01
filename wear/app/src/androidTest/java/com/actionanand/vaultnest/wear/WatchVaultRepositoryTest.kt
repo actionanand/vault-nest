@@ -24,10 +24,11 @@ class WatchVaultRepositoryTest {
     private val fixtureName = "watch-test-${UUID.randomUUID()}"
     private val files = File(context.cacheDir, fixtureName).apply { check(mkdir()) }
     private val preferences = context.getSharedPreferences(fixtureName, 0)
-    private val repository = WatchVaultRepository(object : ContextWrapper(context) {
+    private val isolatedContext = object : ContextWrapper(context) {
         override fun getFilesDir(): File = files
         override fun getSharedPreferences(name: String, mode: Int) = preferences
-    })
+    }
+    private val repository = WatchVaultRepository(isolatedContext)
     private val local = WatchEntry("test-local", "QA entry", "", "Fixture value", "", WatchEntryOrigin.WATCH)
 
     @After
@@ -52,6 +53,60 @@ class WatchVaultRepositoryTest {
         repository.renameWatchEntry(local.id, "Updated label")
         assertFalse(first.getString("iv") == JSONObject(file.readText()).getString("iv"))
         assertEquals(local.password, repository.entries().single().password)
+    }
+
+    @Test
+    fun staleSnapshotsCannotRestoreCredentialsAfterNewerClearEvenAcrossRestart() {
+        repository.setupPin("7246")
+        repository.addWatchEntry(local)
+        val phone = WatchEntry("phone-entry", "Synthetic account", "", "Fixture value", "")
+        val firstId = UUID.randomUUID().toString()
+        val clearId = UUID.randomUUID().toString()
+        val first = byteArrayOf(1)
+        val clear = byteArrayOf(2)
+        assertEquals(WatchSnapshotResult.APPLIED,
+            repository.applyOrderedPhoneSnapshot(1, "phone", firstId, first, listOf(phone), false))
+        assertEquals(WatchSnapshotResult.APPLIED,
+            repository.applyOrderedPhoneSnapshot(2, "phone", clearId, clear, null, true))
+
+        val reopened = WatchVaultRepository(isolatedContext)
+        assertEquals(2L, reopened.lastPhoneSequence())
+        assertEquals(WatchSnapshotResult.STALE,
+            reopened.applyOrderedPhoneSnapshot(1, "phone", firstId, first, listOf(phone), false))
+        assertEquals(WatchSnapshotResult.STALE,
+            reopened.applyOrderedPhoneSnapshot(2, "phone", clearId, first, listOf(phone), false))
+        assertEquals(WatchSnapshotResult.STALE,
+            reopened.applyOrderedPhoneSnapshot(2, "other-phone", clearId, clear, null, true))
+        assertEquals(WatchSnapshotResult.ALREADY_APPLIED,
+            reopened.applyOrderedPhoneSnapshot(2, "phone", clearId, clear, null, true))
+        assertEquals(listOf(local), reopened.entries())
+        assertTrue(reopened.accessState().requiresPin)
+        assertEquals(0, reopened.entryRevision.value)
+    }
+
+    @Test
+    fun interruptedSnapshotCanRetryOnlyTheSameEnvelopeOrANewerSequence() {
+        val phone = WatchEntry("phone-entry", "Synthetic account", "", "Fixture value", "")
+        val requestId = UUID.randomUUID().toString()
+        val blockedFile = File(files, "watch-vault-v1.tmp")
+        check(blockedFile.mkdir())
+        val sentinel = File(blockedFile, "fixture").apply { writeText("block the atomic replacement") }
+        val envelope = byteArrayOf(4)
+        assertThrows(java.io.FileNotFoundException::class.java) {
+            repository.applyOrderedPhoneSnapshot(4, "phone", requestId, envelope, listOf(phone), false)
+        }
+        check(sentinel.delete() && blockedFile.delete())
+
+        val reopened = WatchVaultRepository(isolatedContext)
+        assertEquals(4L, reopened.lastPhoneSequence())
+        assertTrue(reopened.entries().isEmpty())
+        assertEquals(WatchSnapshotResult.STALE,
+            reopened.applyOrderedPhoneSnapshot(3, "phone", UUID.randomUUID().toString(), envelope, null, true))
+        assertEquals(WatchSnapshotResult.APPLIED,
+            reopened.applyOrderedPhoneSnapshot(4, "phone", requestId, envelope, listOf(phone), false))
+        assertEquals(WatchSnapshotResult.ALREADY_APPLIED,
+            reopened.applyOrderedPhoneSnapshot(4, "phone", requestId, envelope, listOf(phone), false))
+        assertEquals(listOf(phone), reopened.entries())
     }
 
     @Test

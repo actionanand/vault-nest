@@ -55,8 +55,11 @@ the watch permanently deletes them. Android backup and sync cover phone data onl
 4. After an edit, open **Watch Vault** and sync the updated selection. Remove a selected item
    to remove its watch copy. If the watch was unavailable, reopen **Watch Vault** after reconnecting
    and choose **Sync to Watch** even when the selection is empty.
-5. Use **Clear Watch Vault** to remove all phone copies. It takes effect on the phone selection
-   after the targeted watches confirm.
+5. Use **Clear Watch Vault** to remove synchronized copies from the current target watches.
+   It takes effect on the phone selection after those watches confirm.
+6. When a lost or replaced device will never reconnect, use **Forget offline watches** and
+   confirm the offline set. This lets the phone continue with its remaining targets and future
+   replacements. Existing copies on forgotten watches stay on those watches.
 
 Phone and Wear use application ID `com.actionanand.vaultnest.app` and the same signing identity,
 which the Wearable Data Layer requires. Transport payloads are additionally encrypted. The phone
@@ -124,7 +127,7 @@ Official references: [Wear OS app quality](https://developer.android.com/docs/qu
 
 - Local creation generates passwords with three presets and an optional custom label.
 - Phone sync is user-initiated. The first official pair uses request-correlated Data Layer
-  messages at wire version 2.
+  messages at wire version 3.
 - Reachability and acknowledgement checks cover known targets. Multi-watch behaviour still
   needs testing on more than one paired watch, including permanently unpaired targets.
 - Clipboard clearing is best effort across Wear OS versions.

@@ -15,6 +15,7 @@ export interface WatchStatus {
   readonly nodeCount: number;
   readonly pairedNodeCount: number;
   readonly unreachableNodeCount?: number;
+  readonly offlineWatchIds?: readonly string[];
   readonly connectionHint?: string;
 }
 
@@ -32,6 +33,9 @@ interface WatchVaultNativePlugin {
   }): Promise<WatchSyncResult>;
   clear(): Promise<{ readonly success: boolean; readonly nodeCount: number }>;
   reset(): Promise<{ readonly success: boolean }>;
+  forgetOffline(options: {
+    readonly watchIds: readonly string[];
+  }): Promise<{ readonly forgottenCount: number }>;
 }
 
 interface WatchTransferEntry {
@@ -145,7 +149,7 @@ export class WatchVaultService {
     this.message.set(
       entries.length
         ? `Synchronization confirmed for ${entries.length} ${entries.length === 1 ? 'password' : 'passwords'}.`
-        : 'The watches confirmed the empty selection. Any synchronized copies were removed.',
+        : 'The targeted watches confirmed the empty selection. Their synchronized copies were removed.',
     );
     await this.refreshStatus();
   }
@@ -177,7 +181,7 @@ export class WatchVaultService {
         throw new Error('The watches did not confirm the clear. Reconnect them and retry.');
       }
       await this.selections.markSynced([], new Date().toISOString(), true);
-      this.message.set('The watches confirmed removal of all synchronized copies.');
+      this.message.set('The targeted watches confirmed removal of their synchronized copies.');
       await this.refreshStatus();
     });
   }
@@ -188,6 +192,22 @@ export class WatchVaultService {
       await this.native.reset();
       await this.selections.markSyncRequired();
       this.message.set('Phone-side watch trust was reset. Sync again to reconnect securely.');
+      await this.refreshStatus();
+    });
+  }
+
+  async forgetOfflineWatches(watchIds: readonly string[]): Promise<void> {
+    await this.runOperation(async () => {
+      this.requireUnlocked();
+      this.requireAndroid();
+      const result = await this.native.forgetOffline({ watchIds });
+      if (result.forgottenCount !== watchIds.length || !watchIds.length) {
+        throw new Error('The offline watch list changed. Refresh Watch Vault and try again.');
+      }
+      await this.selections.markSyncRequired();
+      this.message.set(
+        'Offline watches forgotten on this phone. Their copies remain on those watches.',
+      );
       await this.refreshStatus();
     });
   }

@@ -49,10 +49,22 @@ data class PinResult(val success: Boolean, val waitMillis: Long = 0)
 
 data class WatchAccessState(val configured: Boolean, val hasPin: Boolean, val requiresPin: Boolean)
 
+internal enum class WatchSnapshotResult { APPLIED, ALREADY_APPLIED, STALE }
+
+private data class WatchSnapshotCheckpoint(
+    val sequence: Long,
+    val nodeId: String,
+    val requestId: String,
+    val envelopeDigest: String,
+    val completed: Boolean,
+)
+
 class WatchVaultRepository internal constructor(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
     private val vaultFile = File(context.filesDir, "watch-vault-v1.enc")
     private val temporaryVaultFile = File(context.filesDir, "watch-vault-v1.tmp")
+    private val checkpointFile = File(context.filesDir, "phone-snapshot-order.json")
+    private val temporaryCheckpointFile = File(context.filesDir, "phone-snapshot-order.tmp")
     private val entryChanges = MutableStateFlow(0)
     val entryRevision = entryChanges.asStateFlow()
 
@@ -83,16 +95,73 @@ class WatchVaultRepository internal constructor(context: Context) {
             WatchEntryCodec.encode(entries).toByteArray(StandardCharsets.UTF_8),
             "watch-vault-records-v1",
         )
+        replaceFile(vaultFile, temporaryVaultFile, encrypted)
+        entryChanges.update { it + 1 }
+    }
+
+    private fun replaceFile(file: File, temporary: File, contents: ByteArray) {
         try {
-            FileOutputStream(temporaryVaultFile).use { output ->
-                output.write(encrypted)
+            FileOutputStream(temporary).use { output ->
+                output.write(contents)
                 output.fd.sync()
             }
-            Files.move(temporaryVaultFile.toPath(), vaultFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            Files.move(temporary.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
-            temporaryVaultFile.delete()
+            temporary.delete()
         }
-        entryChanges.update { it + 1 }
+    }
+
+    private fun checkpoint(): WatchSnapshotCheckpoint? {
+        if (!checkpointFile.exists()) return null
+        val value = JSONObject(checkpointFile.readText())
+        return WatchSnapshotCheckpoint(
+            WatchWirePayload.sequence(value),
+            value.get("nodeId") as String,
+            value.get("requestId") as String,
+            value.get("envelopeDigest") as String,
+            value.get("completed") as Boolean,
+        )
+    }
+
+    private fun saveCheckpoint(checkpoint: WatchSnapshotCheckpoint) {
+        val contents = JSONObject()
+            .put("sequence", checkpoint.sequence)
+            .put("nodeId", checkpoint.nodeId)
+            .put("requestId", checkpoint.requestId)
+            .put("envelopeDigest", checkpoint.envelopeDigest)
+            .put("completed", checkpoint.completed)
+        replaceFile(checkpointFile, temporaryCheckpointFile, contents.toString().encodeToByteArray())
+    }
+
+    @Synchronized
+    internal fun lastPhoneSequence(): Long = checkpoint()?.sequence ?: 0
+
+    @Synchronized
+    internal fun applyOrderedPhoneSnapshot(
+        sequence: Long,
+        nodeId: String,
+        requestId: String,
+        encryptedEnvelope: ByteArray,
+        entries: List<WatchEntry>?,
+        pinRequired: Boolean,
+    ): WatchSnapshotResult {
+        require(sequence > 0)
+        val previous = checkpoint()
+        if (previous != null && sequence < previous.sequence) return WatchSnapshotResult.STALE
+        val digest = MessageDigest.getInstance("SHA-256").digest(encryptedEnvelope)
+        val next = WatchSnapshotCheckpoint(
+            sequence, nodeId, requestId, Base64.encodeToString(digest, Base64.NO_WRAP), completed = false,
+        )
+        if (previous?.sequence == sequence) {
+            if (previous.copy(completed = false) != next) return WatchSnapshotResult.STALE
+            if (previous.completed) return WatchSnapshotResult.ALREADY_APPLIED
+        } else {
+            // Reserve before changing records. An interrupted write can only resume with the same envelope or a newer sequence.
+            saveCheckpoint(next)
+        }
+        if (entries == null) clearPhoneEntries() else applyPhoneSnapshot(entries, pinRequired)
+        saveCheckpoint(next.copy(completed = true))
+        return WatchSnapshotResult.APPLIED
     }
 
     @Synchronized
@@ -246,6 +315,7 @@ class WatchVaultRepository internal constructor(context: Context) {
     @Synchronized
     fun resetAll() {
         clearEntries()
+        if (checkpointFile.exists()) check(checkpointFile.delete()) { "Watch sync state could not be erased" }
         preferences.edit().clear().apply()
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         listOf(AT_REST_ALIAS, PAIR_WRAP_ALIAS).forEach { alias ->
@@ -414,7 +484,7 @@ class WatchVaultRepository internal constructor(context: Context) {
 }
 
 object WatchProtocol {
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX_MESSAGE_BYTES = 100 * 1024
     const val MAX_PAIR_BYTES = 1024
     const val PAIR_REQUEST = "/vaultnest/watch/pair/request"

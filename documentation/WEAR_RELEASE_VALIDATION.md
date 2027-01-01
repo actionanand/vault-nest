@@ -37,7 +37,16 @@
    mismatch requires a separately signed test installation or a disposable test device. Preserve
    existing installations and pairing. Use a synthetic master password, PIN, and login.
 3. Start the phone and watch. ADB connectivity confirms device access. Look for the actual
-   Vault Nest capability and a synchronized fixture to verify the Wearable Data Layer.
+   Vault Nest capability and a synchronized fixture to verify the Wearable Data Layer. Install
+   both sides of the wire v3 candidate before verifying paired sync. Update both apps together
+   when validating an upgrade from the earlier protocol.
+4. After an AVD reboot, inspect `adb forward --list` and `adb -s <watch> reverse --list`.
+   Android Studio bridges the paired phone's guest TCP 5601 through a host port and reverses the
+   watch's guest TCP 5601 to that same host port. If the reverse is missing, restore only that
+   mapping with `adb -s <watch> reverse --no-rebind tcp:5601 tcp:<existing-phone-forward-port>`.
+   Check that the existing forward belongs to the paired phone before using it. Retry a synthetic
+   sync. Capability discovery can report reachability before the emulator bridge works.
+   [Android Studio Wear pairing bridge](https://android.googlesource.com/platform/tools/adt/idea/+/82f891785736402ce09c27e7df929d7bda43aff0/wear-pairing/src/com/android/tools/idea/wearpairing/WearPairingManager.kt)
 
 ## Standalone, persistence, and accessibility
 
@@ -85,6 +94,21 @@ Use a synthetic login with a username, password, separate email, and notes. Send
 with **Password only** and confirm the username disappears. Verify both times that separate
 email and notes are absent. In **Watch Vault**, confirm **Include username** starts off for
 new selections and changes take effect only after a confirmed sync.
+
+Test 1, 5, 10 and 15 credentials. Confirm the watch counters as well as the phone result. Repeat the
+15-entry transfer with the watch activity backgrounded and after restarting both devices. During
+disconnect test failure, save the previous confirmed time. Verify it stays fixed and that reconnect
+can apply a pending empty snapshot after the phone process restarts.
+
+For a permanently absent target, open **Forget offline watches**, read the remote-erasure disclosure
+and confirm. Verify an offline target that subsequently reconnects invalidates the old confirmation.
+Verify a replacement can receive a fresh snapshot and clear it without affecting its watch-only
+entries. Check that the forgotten device receives no subsequent operations.
+
+On a debug test pair, collect the `VaultNestWearPhone` and `VaultNestWearWatch` log tags. Record
+discovery, pairing requests and responses, envelope queue results, decryption, persistence and
+acknowledgement. A send task succeeding means Play services accepted the message for delivery.
+Use the phone acknowledgement and watch persistence evidence to verify synchronization.
 
 | Exercise                   | Verify on the phone                                                                                                                                                                           | Verify on the watch                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
