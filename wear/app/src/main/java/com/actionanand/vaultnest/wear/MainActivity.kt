@@ -16,13 +16,21 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,15 +42,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -82,23 +98,36 @@ class MainActivity : ComponentActivity() {
         repository = WatchVaultRepository.getInstance(applicationContext)
         setContent {
             val currentRevision = repositoryRevision
+            val entryRevision by repository.entryRevision.collectAsState()
+            var accessState by remember { mutableStateOf<WatchAccessState?>(null) }
             var localSetupStarted by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(currentRevision, entryRevision) {
+                accessState = withContext(Dispatchers.IO) { repository.accessState() }
+            }
+            val access = accessState
             VaultNestWearTheme {
                 when {
-                    !repository.integrationConfigured() && !localSetupStarted -> StandaloneOnboardingScreen(
+                    access == null -> WearScrollableScaffold { item { Text("Opening Vault Nest…") } }
+                    !access.configured && !localSetupStarted -> StandaloneOnboardingScreen(
                         onSetUpOnWatch = { localSetupStarted = true },
                     )
-                    (localSetupStarted && !repository.hasPin()) ||
-                        (repository.pinRequired() && !repository.hasPin()) -> PinSetupScreen(repository) {
+                    !access.hasPin && (localSetupStarted || access.requiresPin) -> PinSetupScreen(
+                        repository,
+                        settingUpLocalVault = localSetupStarted,
+                    ) {
+                        accessState = WatchAccessState(configured = true, hasPin = true, requiresPin = true)
                         locked = false
                         localSetupStarted = false
                     }
-                    repository.pinRequired() && locked -> PinUnlockScreen(repository) {
+                    access.requiresPin && locked -> PinUnlockScreen(repository) {
                         locked = false
                     }
                     else -> VaultScreen(
                         repository = repository,
                         repositoryRevision = currentRevision,
+                        hasPin = access.hasPin,
+                        unlocked = !locked,
+                        onSetUpPin = { localSetupStarted = true },
                         onLock = { locked = true },
                     )
                 }
@@ -125,28 +154,50 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun StandaloneOnboardingScreen(onSetUpOnWatch: () -> Unit) {
-    WearScrollableScaffold {
-        item {
-            Image(
-                painter = painterResource(R.drawable.vault_nest_brand),
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-            )
-        }
-        item { Text("Vault Nest", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-        item {
-            Text(
-                "Create and store passwords securely on this watch. No phone or account is required.",
-                textAlign = TextAlign.Center,
-                fontSize = 12.sp,
-            )
-        }
-        item {
-            Chip(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onSetUpOnWatch,
-                label = { Text("Set up on this watch") },
-            )
+    val scrollState = rememberScrollState()
+    Scaffold(
+        modifier = Modifier.fillMaxSize().background(Color.Black),
+        timeText = { TimeText() },
+        positionIndicator = { PositionIndicator(scrollState = scrollState) },
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val smallRound = maxWidth < 210.dp
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(scrollState)
+                    .heightIn(min = maxHeight)
+                    .padding(top = if (smallRound) 19.dp else 30.dp, bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(
+                    if (smallRound) 2.dp else 4.dp,
+                    Alignment.CenterVertically,
+                ),
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.vault_nest_brand),
+                    contentDescription = null,
+                    modifier = Modifier.size(32.dp),
+                )
+                Text("Vault Nest", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Save passwords here.\nNo phone needed.",
+                    modifier = Modifier.widthIn(max = 152.dp),
+                    textAlign = TextAlign.Center,
+                    fontSize = 12.sp,
+                )
+                Chip(
+                    modifier = Modifier.widthIn(max = if (smallRound) 126.dp else 136.dp).fillMaxWidth(),
+                    onClick = onSetUpOnWatch,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    label = {
+                        Text(
+                            "Set up on this watch",
+                            modifier = Modifier.fillMaxWidth(),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    },
+                )
+            }
         }
     }
 }
@@ -166,8 +217,11 @@ private fun VaultNestWearTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun WearScrollableScaffold(content: ScalingLazyListScope.() -> Unit) {
-    val listState = rememberScalingLazyListState(initialCenterItemIndex = 0)
+private fun WearScrollableScaffold(
+    initialCenterItemIndex: Int = 0,
+    content: ScalingLazyListScope.() -> Unit,
+) {
+    val listState = rememberScalingLazyListState(initialCenterItemIndex = initialCenterItemIndex)
     Scaffold(
         modifier = Modifier.fillMaxSize().background(Color.Black),
         timeText = { TimeText() },
@@ -187,11 +241,20 @@ private fun WearScrollableScaffold(content: ScalingLazyListScope.() -> Unit) {
 }
 
 @Composable
-private fun PinSetupScreen(repository: WatchVaultRepository, onComplete: () -> Unit) {
+private fun PinSetupScreen(
+    repository: WatchVaultRepository,
+    settingUpLocalVault: Boolean,
+    onComplete: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var firstPin by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("Create a 4–6 digit Watch PIN") }
+    var message by remember {
+        mutableStateOf(
+            if (settingUpLocalVault) "Create a 4–6 digit Watch PIN to save passwords on this watch."
+            else "Create a 4–6 digit Watch PIN",
+        )
+    }
     var busy by remember { mutableStateOf(false) }
     PinPad(
         title = "Set Watch PIN",
@@ -309,8 +372,13 @@ private fun PinPad(
 
 @Composable
 private fun NumericButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val actionLabel = when (label) {
+        "⌫" -> "Delete last digit"
+        "✓" -> "Confirm PIN"
+        else -> label
+    }
     Button(
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier.size(48.dp).semantics { contentDescription = actionLabel },
         enabled = enabled,
         onClick = onClick,
         colors = ButtonDefaults.buttonColors(backgroundColor = MaterialTheme.colors.surface),
@@ -321,12 +389,16 @@ private fun NumericButton(label: String, enabled: Boolean, onClick: () -> Unit) 
 private fun VaultScreen(
     repository: WatchVaultRepository,
     repositoryRevision: Int,
+    hasPin: Boolean,
+    unlocked: Boolean,
+    onSetUpPin: () -> Unit,
     onLock: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(emptyList<WatchEntry>()) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var generatorOpen by rememberSaveable { mutableStateOf(false) }
+    var storageInfoOpen by rememberSaveable { mutableStateOf(false) }
     var saveBusy by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
@@ -334,9 +406,9 @@ private fun VaultScreen(
     var message by remember { mutableStateOf<String?>(null) }
     val entryRevision by repository.entryRevision.collectAsState()
 
-    LaunchedEffect(repositoryRevision, entryRevision) {
+    LaunchedEffect(repositoryRevision, entryRevision, unlocked) {
         val loadedEntries = withContext(Dispatchers.IO) {
-            runCatching(repository::entries)
+            runCatching { repository.visibleEntries(unlocked) }
         }
         entries = loadedEntries.getOrElse {
             message = "Stored credentials could not be opened. Reopen Vault Nest and try again."
@@ -345,9 +417,14 @@ private fun VaultScreen(
     }
 
     val selected = entries.firstOrNull { it.id == selectedId }
+    if (storageInfoOpen) {
+        LocalStorageNotice(onClose = { storageInfoOpen = false })
+        return
+    }
     if (selected != null) {
         PasswordDetail(
             entry = selected,
+            repository = repository,
             onBack = { selectedId = null },
             onDelete = if (selected.origin == WatchEntryOrigin.WATCH) {
                 {
@@ -374,8 +451,9 @@ private fun VaultScreen(
         PasswordGeneratorScreen(
             saving = saveBusy,
             saveError = saveError,
+            needsStorageNotice = !repository.localStorageNoticeAcknowledged(),
             onCancel = { generatorOpen = false },
-            onSave = { label, password ->
+            onSave = { label, password, acceptedNotice ->
                 saveBusy = true
                 saveError = false
                 scope.launch {
@@ -388,7 +466,7 @@ private fun VaultScreen(
                         origin = WatchEntryOrigin.WATCH,
                     )
                     val result = runCatching {
-                        withContext(Dispatchers.IO) { repository.addWatchEntry(entry) }
+                        withContext(Dispatchers.IO) { repository.addWatchEntry(entry, acceptedNotice) }
                     }
                     saveBusy = false
                     result.fold(
@@ -407,16 +485,32 @@ private fun VaultScreen(
 
     WearScrollableScaffold {
         item { Text("Vault Nest", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+        val localCount = entries.count { it.origin == WatchEntryOrigin.WATCH }
+        val syncedCount = entries.size - localCount
         item {
-            val localCount = entries.count { it.origin == WatchEntryOrigin.WATCH }
-            val syncedCount = entries.count { it.origin == WatchEntryOrigin.PHONE }
-            Text(
-                if (syncedCount > 0) {
-                    "$localCount watch only  •  $syncedCount synced"
-                } else {
-                    "$localCount / ${BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES} watch passwords"
+            Text("$localCount / ${BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES} watch only", fontSize = 11.sp)
+        }
+        item {
+            Text("$syncedCount / ${BuildConfig.WATCH_VAULT_MAX_ENTRIES} synced", fontSize = 11.sp)
+        }
+        item {
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = localCount < BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
+                onClick = {
+                    saveError = false
+                    if (hasPin) generatorOpen = true else onSetUpPin()
                 },
-                fontSize = 11.sp,
+                label = { Text("Generate password") },
+                secondaryLabel = {
+                    Text(
+                        when {
+                            localCount >= BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES -> "Watch-only limit reached"
+                            hasPin -> "Saved only on this watch"
+                            else -> "Create a Watch PIN first"
+                        },
+                    )
+                },
             )
         }
         message?.let { currentMessage ->
@@ -448,16 +542,7 @@ private fun VaultScreen(
             }
         }
         item {
-            Chip(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = entries.count { it.origin == WatchEntryOrigin.WATCH } < BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
-                onClick = {
-                    saveError = false
-                    generatorOpen = true
-                },
-                label = { Text("Generate password") },
-                secondaryLabel = { Text("Saved only on this watch") },
-            )
+            Chip(modifier = Modifier.fillMaxWidth(), onClick = { storageInfoOpen = true }, label = { Text("Watch-only storage") })
         }
         if (entries.any { it.origin == WatchEntryOrigin.PHONE }) {
             item {
@@ -466,7 +551,7 @@ private fun VaultScreen(
                     onClick = {
                         scope.launch {
                             entries = withContext(Dispatchers.IO) {
-                                runCatching(repository::entries).getOrDefault(emptyList())
+                                runCatching { repository.visibleEntries(unlocked) }.getOrDefault(emptyList())
                             }
                             message = "Synced items refreshed."
                         }
@@ -475,7 +560,7 @@ private fun VaultScreen(
                 )
             }
         }
-        if (repository.pinRequired()) {
+        if (hasPin) {
             item {
                 Chip(modifier = Modifier.fillMaxWidth(), onClick = onLock, label = { Text("Lock") })
             }
@@ -528,45 +613,46 @@ private fun VaultScreen(
 private fun PasswordGeneratorScreen(
     saving: Boolean,
     saveError: Boolean,
+    needsStorageNotice: Boolean,
     onCancel: () -> Unit,
-    onSave: (String, String) -> Unit,
+    onSave: (String, String, Boolean) -> Unit,
 ) {
-    val labels = listOf("Email", "Wi-Fi", "Banking", "Work", "Watch password")
-    var selectedLabel by rememberSaveable { mutableStateOf(labels.first()) }
     var password by remember { mutableStateOf(WatchPasswordGenerator.generate()) }
-    WearScrollableScaffold {
+    var pendingLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var customOpen by rememberSaveable { mutableStateOf(false) }
+    var showPreview by remember { mutableStateOf(false) }
+
+    fun saveAs(label: String) {
+        if (saving) return
+        if (needsStorageNotice) pendingLabel = label else onSave(label, password, false)
+    }
+
+    val labelToSave = pendingLabel
+    if (labelToSave != null) {
+        LocalStorageNotice(
+            onClose = { pendingLabel = null },
+            onConfirm = {
+                pendingLabel = null
+                onSave(labelToSave, password, true)
+            },
+        )
+        return
+    }
+    if (customOpen) {
+        PasswordLabelEditor(
+            title = "Custom label",
+            saveLabel = "Save on watch",
+            initialLabel = "",
+            onSave = ::saveAs,
+            onBack = { customOpen = false },
+            saving = saving,
+            saveError = saveError,
+        )
+        return
+    }
+    WearScrollableScaffold(initialCenterItemIndex = 1) {
         item { Text("Generate password", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-        item { Text("20 characters • watch only", fontSize = 11.sp, color = Color(0xFFAAB8B0)) }
-        item {
-            Text(
-                password,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center,
-            )
-        }
-        item {
-            Chip(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !saving,
-                onClick = { password = WatchPasswordGenerator.generate() },
-                label = { Text("Regenerate") },
-            )
-        }
-        item { Text("Choose a label", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-        items(labels) { label ->
-            Chip(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !saving,
-                onClick = { selectedLabel = label },
-                label = { Text(if (selectedLabel == label) "✓ $label" else label) },
-                colors = if (selectedLabel == label) {
-                    ChipDefaults.primaryChipColors()
-                } else {
-                    ChipDefaults.secondaryChipColors()
-                },
-            )
-        }
+        item { Text(if (saving) "Saving…" else "Tap a label to save", fontSize = 12.sp) }
         if (saveError) {
             item {
                 Text(
@@ -576,13 +662,44 @@ private fun PasswordGeneratorScreen(
                 )
             }
         }
+        items(listOf("Email", "Wi-Fi", "Work")) { label ->
+            Chip(
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Save as $label" },
+                enabled = !saving,
+                onClick = { saveAs(label) },
+                label = { Text(label) },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !saving,
-                onClick = { onSave(selectedLabel, password) },
-                label = { Text(if (saving) "Saving…" else "Save on watch") },
+                onClick = { customOpen = true; showPreview = false },
+                label = { Text("Custom label") },
+                colors = ChipDefaults.secondaryChipColors(),
             )
+        }
+        item {
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
+                onClick = { showPreview = !showPreview },
+                label = { Text(if (showPreview) "Hide preview" else "Preview password") },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
+        if (showPreview) {
+            item { DetailValue("Generated password", password) }
+            item {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !saving,
+                    onClick = { password = WatchPasswordGenerator.generate() },
+                    label = { Text("Regenerate") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
         }
         item {
             Chip(
@@ -597,26 +714,209 @@ private fun PasswordGeneratorScreen(
 }
 
 @Composable
-private fun PasswordDetail(entry: WatchEntry, onBack: () -> Unit, onDelete: (() -> Unit)?) {
-    BasicSwipeToDismissBox(onDismissed = onBack) { isBackground ->
-        if (isBackground) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
-        } else {
-            PasswordDetailContent(entry, onBack, onDelete)
+private fun PasswordLabelEditor(
+    title: String,
+    saveLabel: String,
+    initialLabel: String,
+    onSave: (String) -> Unit,
+    onBack: () -> Unit,
+    saving: Boolean,
+    saveError: Boolean,
+) {
+    val maximum = WATCH_PASSWORD_LABEL_MAX_LENGTH
+    var fieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initialLabel, TextRange(0, initialLabel.length)))
+    }
+    val label = fieldValue.text
+    val canSave = label.isNotBlank() && label.length <= maximum && !saving
+    val focusRequester = remember { FocusRequester() }
+    WearScrollableScaffold(initialCenterItemIndex = 1) {
+        item { Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+        item {
+            BasicTextField(
+                value = fieldValue,
+                onValueChange = { fieldValue = it.copy(text = it.text.take(maximum)) },
+                enabled = !saving,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.body1.copy(color = MaterialTheme.colors.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colors.primary),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                    .semantics { contentDescription = "Password label" }
+                    .background(MaterialTheme.colors.surface, MaterialTheme.shapes.small)
+                    .padding(12.dp),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (canSave) onSave(label.trim()) }),
+                decorationBox = { field ->
+                    Box {
+                        if (label.isEmpty()) Text("Enter a label", color = Color(0xFFAAB8B0))
+                        field()
+                    }
+                },
+            )
+            LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        }
+        item { Text("${label.length} / $maximum characters", fontSize = 11.sp) }
+        if (saveError) {
+            item { Text("Password could not be saved. Try again.") }
+        }
+        item {
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = canSave,
+                onClick = { onSave(label.trim()) },
+                label = { Text(if (saving) "Saving…" else saveLabel) },
+            )
+        }
+        item {
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
+                onClick = onBack,
+                label = { Text("Back") },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
         }
     }
 }
 
 @Composable
-private fun PasswordDetailContent(entry: WatchEntry, onBack: () -> Unit, onDelete: (() -> Unit)?) {
-    var revealed by remember(entry.id) { mutableStateOf(false) }
+private fun LocalStorageNotice(onClose: () -> Unit, onConfirm: (() -> Unit)? = null) {
+    WearScrollableScaffold {
+        item { Text("Watch-only storage", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+        item {
+            Text(
+                "Watch-only passwords are stored only on this watch. Uninstalling Vault Nest, clearing app data, or factory resetting the watch permanently deletes them.",
+                textAlign = TextAlign.Center,
+                fontSize = 12.sp,
+            )
+        }
+        if (onConfirm != null) {
+            item {
+                Chip(modifier = Modifier.fillMaxWidth(), onClick = onConfirm, label = { Text("Save this password") })
+            }
+        } else {
+            item {
+                Text(
+                    "${BuildConfig.WATCH_VAULT_MAX_TOTAL_ENTRIES} total entries: ${BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES} watch only and ${BuildConfig.WATCH_VAULT_MAX_ENTRIES} synced.",
+                    textAlign = TextAlign.Center,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        item {
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onClose,
+                label = { Text("Back") },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PasswordDetail(
+    entry: WatchEntry,
+    repository: WatchVaultRepository,
+    onBack: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    BasicSwipeToDismissBox(onDismissed = onBack) { isBackground ->
+        if (isBackground) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+        } else {
+            PasswordDetailContent(entry, repository, onBack, onDelete)
+        }
+    }
+}
+
+@Composable
+private fun PasswordDetailContent(
+    entry: WatchEntry,
+    repository: WatchVaultRepository,
+    onBack: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    val scope = rememberCoroutineScope()
+    var revealed by remember(entry.id, entry.password) { mutableStateOf(false) }
     var confirmDelete by remember(entry.id) { mutableStateOf(false) }
+    var confirmReplacement by remember(entry.id) { mutableStateOf(false) }
+    var renaming by remember(entry.id) { mutableStateOf(false) }
+    var saving by remember(entry.id) { mutableStateOf(false) }
+    var saveError by remember(entry.id) { mutableStateOf(false) }
+    var message by remember(entry.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(revealed) {
         if (revealed) {
             delay(10_000)
             revealed = false
         }
     }
+
+    fun editPassword(successMessage: String, edit: () -> Unit) {
+        if (saving || entry.origin != WatchEntryOrigin.WATCH) return
+        saving = true
+        revealed = false
+        saveError = false
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching(edit) }
+            saving = false
+            result.onSuccess {
+                confirmReplacement = false
+                renaming = false
+                message = successMessage
+            }.onFailure { saveError = true }
+        }
+    }
+
+    if (renaming) {
+        PasswordLabelEditor(
+            title = "Rename password",
+            saveLabel = "Save label",
+            initialLabel = entry.title,
+            onSave = { label -> editPassword("Label saved.") { repository.renameWatchEntry(entry.id, label) } },
+            onBack = { renaming = false; saveError = false },
+            saving = saving,
+            saveError = saveError,
+        )
+        return
+    }
+    if (confirmReplacement) {
+        WearScrollableScaffold(initialCenterItemIndex = 1) {
+            item { Text("Replace password?", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+            item {
+                Text(
+                    "This replaces the saved password on this watch. The old password cannot be recovered.",
+                    textAlign = TextAlign.Center,
+                    fontSize = 12.sp,
+                )
+            }
+            if (saveError) item { Text("Replacement failed. Try again.") }
+            item {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !saving,
+                    onClick = {
+                        editPassword("New password saved.") { repository.regenerateWatchPassword(entry.id) }
+                    },
+                    label = { Text(if (saving) "Saving…" else "Replace password") },
+                )
+            }
+            item {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !saving,
+                    onClick = { confirmReplacement = false; saveError = false },
+                    label = { Text("Cancel") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+        }
+        return
+    }
+
     WearScrollableScaffold {
         item {
             Text(
@@ -637,6 +937,15 @@ private fun PasswordDetailContent(entry: WatchEntry, onBack: () -> Unit, onDelet
             )
         }
         item { DetailValue("Password", if (revealed) entry.password else "••••••••") }
+        message?.let { status ->
+            item {
+                Text(
+                    status,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    fontSize = 12.sp,
+                )
+            }
+        }
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
@@ -644,7 +953,31 @@ private fun PasswordDetailContent(entry: WatchEntry, onBack: () -> Unit, onDelet
                 label = { Text(if (revealed) "Hide password" else "Show for 10 seconds") },
             )
         }
+        item {
+            val context = LocalContext.current
+            Chip(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { copySensitive(context, entry.password) },
+                label = { Text("Copy password") },
+            )
+        }
         if (onDelete != null) {
+            item {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { renaming = true; revealed = false },
+                    label = { Text("Rename") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+            item {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { confirmReplacement = true; revealed = false },
+                    label = { Text("Regenerate password") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
             item {
                 Chip(
                     modifier = Modifier.fillMaxWidth(),
@@ -655,14 +988,6 @@ private fun PasswordDetailContent(entry: WatchEntry, onBack: () -> Unit, onDelet
                     colors = ChipDefaults.chipColors(backgroundColor = Color(0xFF4A2024)),
                 )
             }
-        }
-        item {
-            val context = LocalContext.current
-            Chip(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { copySensitive(context, entry.password) },
-                label = { Text("Copy password") },
-            )
         }
         item {
             Chip(

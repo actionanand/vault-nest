@@ -1,4 +1,4 @@
-import { Component, computed, ElementRef, inject, input, signal } from '@angular/core';
+import { Component, computed, ElementRef, inject, input, signal, viewChild } from '@angular/core';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import type { VaultItem } from '../../core/models/vault.models';
@@ -11,6 +11,7 @@ import { ClipboardService } from '../../core/services/clipboard.service';
 import { WebsiteIconService } from '../../core/services/website-icon.service';
 import { VaultItemIcon } from '../../shared/components/vault-item-icon';
 import { WatchVaultService } from '../../core/services/watch-vault.service';
+import { watchVaultPassword } from '../../core/services/watch-vault-selection.store';
 import { ActionDialog } from '../../shared/components/action-dialog';
 
 @Component({
@@ -37,9 +38,12 @@ export class VaultItemDetails {
   private readonly router = inject(Router);
   private readonly clipboard = inject(ClipboardService);
   private readonly websiteIcons = inject(WebsiteIconService);
+  private readonly watchFieldsDialog =
+    viewChild<ElementRef<HTMLDialogElement>>('watchFieldsDialog');
   readonly notifications = inject(CredentialNotificationService);
   readonly watchVault = inject(WatchVaultService);
   readonly item = input.required<VaultItem>();
+  readonly canSendToWatch = computed(() => Boolean(watchVaultPassword(this.item())));
   readonly menuOpen = signal(false);
   readonly labelDialogOpen = signal(false);
   readonly deleteDialogOpen = signal(false);
@@ -112,6 +116,7 @@ export class VaultItemDetails {
   }
 
   async sendToWatch(): Promise<void> {
+    if (this.watchVault.busy()) return;
     await this.watchVault.initialise();
     if (!this.watchVault.selections.integrationEnabled()) {
       this.wearSettingsDialogOpen.set(true);
@@ -125,10 +130,23 @@ export class VaultItemDetails {
       return;
     }
     try {
-      const sent = await this.watchVault.send(this.item());
+      if (this.watchVault.username(this.item())) {
+        this.watchFieldsDialog()?.nativeElement.showModal();
+      } else {
+        await this.shareWatchFields(false);
+      }
+    } catch (error: unknown) {
       this.showMessage(
-        sent ? 'Credential sent to Watch Vault' : this.watchVault.message() || 'Watch sync pending',
+        error instanceof Error ? error.message : 'Watch Vault could not be updated.',
       );
+    }
+  }
+
+  async shareWatchFields(includeUsername: boolean): Promise<void> {
+    this.watchFieldsDialog()?.nativeElement.close();
+    try {
+      await this.watchVault.send(this.item(), includeUsername);
+      this.showMessage(this.watchVault.message() || 'Watch sync pending.');
     } catch (error: unknown) {
       this.showMessage(
         error instanceof Error ? error.message : 'Watch Vault could not be updated.',

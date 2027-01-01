@@ -74,9 +74,20 @@ for (const forbiddenText of ['Connect Android phone', 'Open phone setup']) {
     throw new Error(`Final AAB still exposes companion-dependent action: ${forbiddenText}`);
   }
 }
+for (const fixtureMarker of [
+  'ScreenshotApplication',
+  'vaultnest.screenshot.scenario',
+  'Screenshot-only fixture',
+  'WatchVaultRepositoryTest',
+]) {
+  if (dex.includes(Buffer.from(fixtureMarker))) {
+    throw new Error('Final AAB contains screenshot or test fixtures.');
+  }
+}
 
 console.log('✅ Final AAB declares standalone=true.');
 console.log('✅ Final AAB targets API 36.');
 console.log('✅ Final AAB contains the expected package and watch feature.');
 console.log('✅ Final AAB satisfies the ARM 64-bit native-code check.');
 console.log('✅ Final AAB does not expose a companion-dependent first-launch action.');
+console.log('✅ Final AAB excludes screenshot and instrumentation fixtures.');

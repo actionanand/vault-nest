@@ -16,10 +16,14 @@
         {{ watchVault.selections.maxEntries }} passwords
       </strong>
     </div>
-    @if (watchVault.syncRequired()) {
+    @if (watchVault.busy()) {
+      <span class="sync-required">Working…</span>
+    } @else if (watchVault.pendingRemoval()) {
+      <span class="sync-required">Sync required · Pending removal</span>
+    } @else if (watchVault.syncRequired()) {
       <span class="sync-required">Sync required</span>
     } @else if (watchVault.selections.lastSyncedAt()) {
-      <span class="synced">Up to date</span>
+      <span class="synced">Last sync confirmed</span>
     }
   </section>
 
@@ -41,9 +45,10 @@
         <h2 id="selected-watch-passwords">Selected entries</h2>
       </div>
       <button
+        #addButton
         class="secondary-button compact"
         type="button"
-        [disabled]="!watchVault.selections.integrationEnabled()"
+        [disabled]="watchVault.busy() || !watchVault.selections.integrationEnabled()"
         (click)="openSelector()"
       >
         <app-icon name="plus" />Add password
@@ -57,12 +62,27 @@
             <span class="entry-icon"><app-icon name="key" /></span>
             <div>
               <strong>{{ item.title }}</strong>
-              <small>Updated {{ item.updatedAt | date: 'mediumDate' }}</small>
+              @if (watchVault.username(item)) {
+                <label class="username-option">
+                  <input
+                    #usernameOption
+                    type="checkbox"
+                    [attr.aria-label]="'Include username for ' + item.title"
+                    [checked]="watchVault.selections.usernameEntryIds().includes(item.id)"
+                    [disabled]="watchVault.busy() || !watchVault.selections.integrationEnabled()"
+                    (change)="setUsernameSharing(item, usernameOption)"
+                  />
+                  Include username
+                </label>
+              } @else {
+                <small>Password only</small>
+              }
             </div>
             <button
               class="icon-button"
               type="button"
               [attr.aria-label]="'Remove ' + item.title + ' from Watch Vault'"
+              [disabled]="watchVault.busy()"
               (click)="remove(item)"
             >
               <app-icon name="close" />
@@ -74,10 +94,7 @@
       <div class="empty-state">
         <app-icon name="watch" />
         <strong>No watch passwords selected</strong>
-        <p>
-          Add an item containing a password. Only its title, primary username, and primary password
-          are synced.
-        </p>
+        <p>Add an item containing a password. You can also choose to share its username.</p>
       </div>
     }
   </section>
@@ -100,7 +117,13 @@
     <dl>
       <div>
         <dt>Status</dt>
-        <dd>{{ watchVault.status().connected ? 'Connected' : 'Not connected' }}</dd>
+        <dd>
+          @if (watchVault.status().unreachableNodeCount) {
+            {{ watchVault.status().unreachableNodeCount }} watch devices offline
+          } @else {
+            {{ watchVault.status().connected ? 'Connected' : 'Watch disconnected' }}
+          }
+        </dd>
       </div>
       <div>
         <dt>Compatible nodes</dt>
@@ -123,24 +146,24 @@
     </dl>
     @if (watchVault.status().connectionHint; as hint) {
       <p class="platform-note" role="status">{{ hint }}</p>
+    } @else if (
+      watchVault.status().connected && watchVault.canSync() && watchVault.syncRequired()
+    ) {
+      <p class="platform-note">Ready to sync.</p>
     }
     <div class="connection-actions">
       <button
         class="primary-button"
         type="button"
-        [disabled]="
-          watchVault.busy() ||
-          !watchVault.selectedItems().length ||
-          !watchVault.selections.integrationEnabled()
-        "
+        [disabled]="!watchVault.canSync()"
         (click)="watchVault.sync()"
       >
-        <app-icon name="watch" />{{ watchVault.busy() ? 'Working…' : 'Sync to Watch' }}
+        <app-icon name="watch" />{{ watchVault.busy() ? 'Syncing…' : 'Sync to Watch' }}
       </button>
       <button
         class="secondary-button"
         type="button"
-        [disabled]="watchVault.busy()"
+        [disabled]="watchVault.busy() || !watchVault.status().available"
         (click)="clearOpen.set(true)"
       >
         Clear Watch Vault
@@ -148,7 +171,7 @@
       <button
         class="quiet-button"
         type="button"
-        [disabled]="watchVault.busy()"
+        [disabled]="watchVault.busy() || !watchVault.status().available"
         (click)="resetOpen.set(true)"
       >
         Reset phone-side trust
@@ -161,8 +184,13 @@
     }
   </section>
 
-  @if (localMessage() || watchVault.message()) {
-    <p class="toast" role="status">{{ localMessage() || watchVault.message() }}</p>
+  @if (watchVault.message(); as message) {
+    <p class="toast" role="status">
+      @if (watchVault.failed()) {
+        <strong>Watch Vault operation failed.</strong>
+      }
+      {{ message }}
+    </p>
   }
 
   @if (selectorOpen()) {
@@ -171,13 +199,14 @@
         class="dismiss-layer"
         type="button"
         aria-label="Close password selector"
-        (click)="selectorOpen.set(false)"
+        (click)="closeSelector()"
       ></button>
       <section
         class="selector-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="watch-selector-title"
+        (keydown)="keepSelectorFocus($event)"
       >
         <header>
           <div>
@@ -188,7 +217,7 @@
             class="icon-button"
             type="button"
             aria-label="Close password selector"
-            (click)="selectorOpen.set(false)"
+            (click)="closeSelector()"
           >
             <app-icon name="close" />
           </button>
@@ -196,6 +225,7 @@
         <label class="search-field">
           <app-icon name="search" /><span class="sr-only">Search passwords</span>
           <input
+            #searchInput
             type="search"
             placeholder="Search password entries"
             [ngModel]="query()"
@@ -204,10 +234,10 @@
         </label>
         <div class="candidate-list">
           @for (item of filteredItems(); track item.id) {
-            <button type="button" (click)="add(item)">
+            <button type="button" [disabled]="watchVault.busy()" (click)="add(item)">
               <app-icon name="key" /><span
                 ><strong>{{ item.title }}</strong
-                ><small>Add to Watch Vault</small></span
+                ><small>Password only</small></span
               ><app-icon name="plus" />
             </button>
           } @empty {
@@ -222,7 +252,7 @@
     [open]="clearOpen()"
     dialogId="clear-watch-vault"
     title="Clear Watch Vault?"
-    message="All synchronized password records will be deleted from the connected watch and all phone selections will be removed. Your main Vault Nest items remain unchanged."
+    message="This removes synchronized records from your watches and clears the phone selection after all targeted watches confirm. Watch-only passwords stay on each watch."
     acknowledgementLabel="I understand that the watch copy and Watch Vault selections will be removed."
     confirmLabel="Clear Watch Vault"
     busyLabel="Clearing…"

@@ -210,6 +210,33 @@
   background: #071016b8;
   backdrop-filter: blur(4px);
 }
+.watch-fields-dialog {
+  width: min(calc(100% - 2rem), 29rem);
+  padding: 1.4rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+.watch-fields-dialog::backdrop {
+  background: #071016b8;
+}
+.watch-fields-dialog h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.watch-fields-dialog p {
+  color: var(--text-muted);
+}
+.watch-fields-actions {
+  display: grid;
+  gap: 0.55rem;
+}
+.watch-fields-actions form {
+  margin: 0;
+  text-align: center;
+}
 .label-dialog {
   width: min(100%, 29rem);
   display: grid;

@@ -146,6 +146,17 @@ p {
 .entry-list small {
   color: var(--text-muted);
 }
+.username-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 1.5rem;
+  width: fit-content;
+  font-size: 0.78rem;
+}
+.username-option input {
+  margin: 0;
+}
 .empty-state {
   min-height: 12rem;
   display: grid;

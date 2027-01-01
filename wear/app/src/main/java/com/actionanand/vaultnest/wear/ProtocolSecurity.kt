@@ -10,6 +10,34 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
+
+object WatchWirePayload {
+    fun requestId(payload: JSONObject): String {
+        require(payload.get("version") == WatchProtocol.VERSION) { "Unsupported protocol version" }
+        val value = payload.get("requestId") as String
+        require(value.length == 36 && UUID.fromString(value).toString() == value) { "Invalid request ID" }
+        return value
+    }
+
+    fun entries(payload: JSONObject, maximum: Int): List<WatchEntry> {
+        val values = payload.getJSONArray("entries")
+        require(values.length() <= maximum) { "Watch Vault limit exceeded" }
+        val entries = List(values.length()) { index ->
+            val item = values.getJSONObject(index)
+            WatchEntry(
+                id = item.get("id") as String,
+                title = item.get("title") as String,
+                username = item.get("username") as String,
+                password = item.get("password") as String,
+                updatedAt = item.get("updatedAt") as String,
+                origin = WatchEntryOrigin.PHONE,
+            )
+        }
+        WatchPayloadValidator.validate(WatchProtocol.VERSION, entries, maximum)
+        return entries
+    }
+}
 
 object WatchPayloadValidator {
     fun validate(version: Int, entries: List<WatchEntry>, maximum: Int) {

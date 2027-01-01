@@ -4,5 +4,5 @@
         android:width="@dimen/wear_splash_icon_size"
         android:height="@dimen/wear_splash_icon_size"
         android:gravity="center"
-        android:drawable="@mipmap/vault_nest_launcher_round" />
+        android:drawable="@drawable/vault_nest_brand" />
 </layer-list>

@@ -58,6 +58,7 @@ android {
         resValue("string", "wear_app_name", jsonString(identityText, "appName"))
         buildConfigField("int", "WATCH_VAULT_MAX_ENTRIES", watchVaultMaxEntries.toString())
         buildConfigField("int", "WATCH_VAULT_MAX_LOCAL_ENTRIES", watchVaultMaxLocalEntries.toString())
+        buildConfigField("int", "WATCH_VAULT_MAX_TOTAL_ENTRIES", (watchVaultMaxEntries + watchVaultMaxLocalEntries).toString())
     }
 
     signingConfigs {
@@ -73,6 +74,12 @@ android {
     }
 
     buildTypes {
+        create("screenshotQa") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".wearscreenshots"
+            matchingFallbacks += "debug"
+        }
+
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")

@@ -4,6 +4,7 @@ import { App } from './app';
 import { AuthStore } from './core/services/auth.store';
 import { ThemeService } from './core/services/theme.service';
 import { CredentialNotificationService } from './core/services/credential-notification.service';
+import { StorageEngine } from './core/storage/storage-engine';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -20,6 +21,7 @@ describe('App', () => {
           provide: CredentialNotificationService,
           useValue: { initialise: () => Promise.resolve() },
         },
+        { provide: StorageEngine, useValue: { getPreferences: () => Promise.resolve(null) } },
       ],
     }).compileComponents();
   });

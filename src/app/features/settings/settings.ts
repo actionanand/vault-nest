@@ -356,23 +356,35 @@ export class Settings implements OnInit {
     }
   }
   async toggleWearOsIntegration(): Promise<void> {
-    if (!this.watchVault.isAndroid()) return;
+    if (!this.watchVault.isAndroid() || this.watchVault.busy()) return;
     const enabled = !this.watchVault.selections.integrationEnabled();
     await this.watchVault.setIntegrationEnabled(enabled);
-    this.preferences.update((value) => ({ ...value, wearOsEnabled: enabled }));
+    this.preferences.update((value) => ({
+      ...value,
+      wearOsEnabled: this.watchVault.selections.integrationEnabled(),
+    }));
     this.message.set(this.watchVault.message());
   }
   async toggleWearOsPin(): Promise<void> {
-    if (!this.watchVault.isAndroid() || !this.watchVault.selections.integrationEnabled()) return;
+    if (
+      !this.watchVault.isAndroid() ||
+      !this.watchVault.selections.integrationEnabled() ||
+      this.watchVault.busy()
+    ) {
+      return;
+    }
     const enabled = !this.watchVault.selections.pinEnabled();
     const synced = await this.watchVault.setPinEnabled(enabled);
-    this.preferences.update((value) => ({ ...value, wearOsPinEnabled: enabled }));
+    this.preferences.update((value) => ({
+      ...value,
+      wearOsPinEnabled: this.watchVault.selections.pinEnabled(),
+    }));
     this.message.set(
       synced
         ? enabled
           ? 'Watch PIN requirement enabled. Create the PIN on the watch when prompted.'
-          : 'Watch PIN requirement disabled and synchronized.'
-        : `Watch PIN preference saved. ${this.watchVault.message()}`,
+          : 'Preference synchronized. An existing Watch PIN stays active.'
+        : this.watchVault.message(),
     );
   }
   async openBackup(action: 'CREATE' | 'RESTORE'): Promise<void> {

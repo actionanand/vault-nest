@@ -1,5 +1,15 @@
 import { DatePipe } from '@angular/common';
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  OnInit,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import type { VaultItem } from '../../core/models/vault.models';
@@ -15,12 +25,14 @@ import { ConfirmationDialog } from '../../shared/components/confirmation-dialog'
   host: { '(document:keydown.escape)': 'closeOverlays()' },
 })
 export class WatchVault implements OnInit {
+  private readonly injector = inject(Injector);
+  private readonly addButton = viewChild<ElementRef<HTMLButtonElement>>('addButton');
+  private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
   readonly watchVault = inject(WatchVaultService);
   readonly selectorOpen = signal(false);
   readonly clearOpen = signal(false);
   readonly resetOpen = signal(false);
   readonly query = signal('');
-  readonly localMessage = signal('');
   readonly filteredItems = computed(() => {
     const query = this.query().trim().toLocaleLowerCase();
     return this.watchVault
@@ -33,44 +45,67 @@ export class WatchVault implements OnInit {
   }
 
   async add(item: VaultItem): Promise<void> {
-    this.localMessage.set('');
-    try {
-      await this.watchVault.add(item);
-      this.localMessage.set(`${item.title} added to Watch Vault.`);
+    if (await this.watchVault.add(item)) {
       if (this.watchVault.selections.entryIds().length >= this.watchVault.selections.maxEntries) {
-        this.selectorOpen.set(false);
+        this.closeSelector();
+      } else {
+        this.searchInput()?.nativeElement.focus();
       }
-    } catch (error: unknown) {
-      this.localMessage.set(
-        error instanceof Error ? error.message : 'Password could not be added.',
-      );
     }
   }
 
   async remove(item: VaultItem): Promise<void> {
-    const synced = await this.watchVault.remove(item.id);
-    this.localMessage.set(
-      synced
-        ? `${item.title} was removed from the phone selection and synchronized to the watch.`
-        : `${item.title} was removed locally. ${this.watchVault.message()}`,
-    );
+    await this.watchVault.remove(item.id);
+  }
+
+  async setUsernameSharing(item: VaultItem, input: HTMLInputElement): Promise<void> {
+    await this.watchVault.add(item, input.checked);
+    input.checked = this.watchVault.selections.usernameEntryIds().includes(item.id);
   }
 
   openSelector(): void {
-    if (!this.watchVault.selections.integrationEnabled()) {
-      this.localMessage.set('Enable Wear OS integration in Settings before adding credentials.');
-      return;
-    }
+    if (this.watchVault.busy() || !this.watchVault.selections.integrationEnabled()) return;
     if (this.watchVault.selections.entryIds().length >= this.watchVault.selections.maxEntries) {
-      this.localMessage.set('Watch Vault is full. Remove one password before adding another.');
+      this.watchVault.message.set(
+        `Watch Vault can sync up to ${this.watchVault.selections.maxEntries} passwords. Remove one before adding another.`,
+      );
       return;
     }
     this.query.set('');
     this.selectorOpen.set(true);
+    afterNextRender(() => this.searchInput()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  closeSelector(): void {
+    if (!this.selectorOpen()) return;
+    this.selectorOpen.set(false);
+    this.addButton()?.nativeElement.focus();
+  }
+
+  keepSelectorFocus(event: Event): void {
+    if (
+      !(event instanceof KeyboardEvent) ||
+      event.key !== 'Tab' ||
+      !(event.currentTarget instanceof HTMLElement)
+    ) {
+      return;
+    }
+    const controls = event.currentTarget.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled)',
+    );
+    const first = controls.item(0);
+    const last = controls.item(controls.length - 1);
+    if (event.shiftKey && event.target === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && event.target === last) {
+      event.preventDefault();
+      first?.focus();
+    }
   }
 
   closeOverlays(): void {
-    this.selectorOpen.set(false);
+    this.closeSelector();
     this.clearOpen.set(false);
     this.resetOpen.set(false);
   }

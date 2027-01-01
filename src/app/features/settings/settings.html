@@ -172,7 +172,7 @@
     <div class="setting-card rows">
       <button
         type="button"
-        [disabled]="!watchVault.isAndroid()"
+        [disabled]="!watchVault.isAndroid() || watchVault.busy()"
         (click)="toggleWearOsIntegration()"
       >
         <span
@@ -191,15 +191,17 @@
       </button>
       <button
         type="button"
-        [disabled]="!watchVault.isAndroid() || !watchVault.selections.integrationEnabled()"
+        [disabled]="
+          watchVault.busy() ||
+          !watchVault.isAndroid() ||
+          !watchVault.selections.integrationEnabled()
+        "
         (click)="toggleWearOsPin()"
       >
         <span
           ><app-icon name="lock" /><span
-            ><strong>Require Watch PIN</strong
-            ><small
-              >Create a 4–6 digit PIN on the watch before credentials can be viewed</small
-            ></span
+            ><strong>Require PIN for phone copies</strong
+            ><small>Require a Watch PIN on a watch that has not created one yet</small></span
           ></span
         >
         <b [class.on]="watchVault.selections.pinEnabled()">{{
@@ -209,9 +211,9 @@
       <a class="setting-link" routerLink="/vault/watch">
         <span
           ><app-icon name="key" /><span
-            ><strong>Sent watch credentials</strong
+            ><strong>Watch Vault</strong
             ><small
-              >Manage {{ watchVault.selections.entryIds().length }} of
+              >Selected {{ watchVault.selections.entryIds().length }} of
               {{ watchVault.selections.maxEntries }} available entries</small
             ></span
           ></span
@@ -219,9 +221,9 @@
       </a>
     </div>
     <p class="setting-note">
-      The PIN is created and verified only on the watch. Turning off Wear OS integration stops new
-      transfers but does not silently delete an existing watch copy; use Sent watch credentials to
-      remove or clear synchronized data.
+      A Watch PIN is always required to save passwords on the watch. Once created, the PIN stays
+      active. Turning off integration stops new transfers. Use Watch Vault to remove synchronized
+      copies.
     </p>
   </section>
   <section>

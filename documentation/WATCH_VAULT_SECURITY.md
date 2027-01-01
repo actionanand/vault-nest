@@ -16,18 +16,25 @@ encryption:
 
 - each device creates a P-256 ECDH key pair;
 - private pairing keys are AES-GCM wrapped by non-exportable Android Keystore AES keys;
-- public keys are exchanged only over the paired Data Layer and pinned by node ID;
-- the initial pairing request establishes the first requested PIN policy, but cannot downgrade an
-  already configured PIN-protected watch; after pairing, only an authenticated encrypted sync can
-  change that policy;
-- pairing can complete before local PIN setup, so temporary disconnects cannot block key
-  establishment;
+- public keys are exchanged over the paired, app-signature-scoped Data Layer. The phone accepts a
+  reply only for the current request and an expected target node;
+- pairing can complete before local PIN setup. Only the authenticated encrypted snapshot updates
+  the phone's preference for a watch that has yet to create a PIN;
 - ECDH output and ordered public keys are hashed with SHA-256 to derive a 256-bit transport key;
 - sync and clear payloads use AES-256-GCM with the protocol path/version as authenticated data;
 - unsupported versions, bad tags, corrupted ciphertext, duplicate IDs, and oversized payloads are
   rejected.
 
 The phone's main vault key and master password are never sent to or copied onto the watch.
+Each credential transfer includes its title and password. A username is included only with
+explicit per-credential consent. Separate email, notes, and other phone fields are excluded.
+The first official pair uses wire version 2. The phone sends one operation at a time and waits
+for a matching acknowledgement from each intended watch. Each response carries the application's
+request ID, and the phone checks the responding node. The phone reuses stored public keys for
+known watches. If a watch fails to acknowledge, the next attempt reestablishes trust with that
+watch. An offline target blocks a new transfer.
+If a watch disconnects mid-transfer, the phone leaves the snapshot pending for retry. A failed
+operation can have been applied on some watches. It does not advance the phone's confirmed sync time.
 
 ## Watch storage and optional PIN
 
@@ -36,10 +43,15 @@ non-exportable Android Keystore key. It is atomically replaced after complete va
 record is marked `PHONE` or `WATCH`; legacy originless records migrate as `PHONE`. Phone sync and
 phone clear operations affect only `PHONE` records. `WATCH` records never leave the watch. The Wear
 app has no INTERNET permission and no cloud dependency.
+Synced entries are read-only on the watch. A configured PIN is required for all watch-only
+mutations. Rename keeps the stored password. Regeneration discards it only after explicit
+replacement confirmation in the watch UI.
 
-The phone setting controls whether the watch requires an application PIN. PIN mode defaults to on.
-When enabled, the Watch PIN is 4–6 digits and is created only on the watch. It is not stored or sent
-to the phone. Verification uses PBKDF2-HMAC-SHA256 with a random 128-bit salt, 210,000 iterations, a
+The phone preference only controls whether a watch without a PIN can open phone-origin records
+without setting one up. It defaults to requiring a PIN. Watch-only passwords always require a PIN,
+and the first local save requires PIN setup if needed. Once a watch PIN exists, phone sync cannot
+remove or disable it. The watch creates and verifies the 4–6 digit PIN locally. Verification uses
+PBKDF2-HMAC-SHA256 with a random 128-bit salt, 210,000 iterations, a
 256-bit result, and constant-time comparison. Five failed attempts start a 30-second delay;
 additional failures progressively increase the delay up to one hour. The app does not wipe after a
 small number of mistakes.
@@ -48,10 +60,10 @@ The PIN is an application access gate; encrypted storage is independently protec
 Keystore and the device lock. It is not accurate to claim that the short PIN alone provides 256-bit
 security.
 
-When PIN mode is disabled, the encrypted file and transport protections remain, but opening the Wear
-application no longer presents the additional Vault Nest PIN gate. Access then depends on the watch
-device lock and operating-system security. Disabling PIN mode removes the previous local PIN hash,
-failure counter, and cooldown; enabling it again requires creation of a new PIN on the watch.
+A watch without a PIN can show only phone-origin records if the phone permits it. If the watch
+finds local records without a PIN, it prompts for setup before displaying them. Local storage has
+five watch-only slots and fifteen phone-origin slots. Watch-only passwords are excluded from phone
+backups and phone sync. Uninstallation, clearing app data or a factory reset deletes them.
 
 ## Visibility, clipboard, and lifecycle
 
@@ -69,13 +81,12 @@ If the watch is lost, use the phone's **Clear Watch Vault** while it is still re
 wipe the watch through the device-management controls. A disconnected lost watch retains its encrypted
 offline vault; changing the original phone password does not remotely erase it.
 
-If the phone is lost, the watch remains usable offline; PIN-enabled watches require their Watch PIN,
-while PIN-disabled watches depend on the watch device lock. Reset the watch vault before pairing to
-a replacement phone.
+If the phone is lost, the watch remains usable offline. A configured Watch PIN is still required.
 
 Local **Erase Watch Vault** deletes records, PIN state, pinned phone keys, wrapped ECDH material, and
-watch Keystore aliases. Phone-side **Reset phone-side trust** removes pinned watch keys and phone
-pairing material. A complete reset should be performed on both devices.
+watch Keystore aliases. Phone-side **Reset phone-side trust** removes phone pairing material and
+keeps the previous sync targets so an offline watch is still accounted for. A new pairing exchange
+can reestablish trust without erasing the watch vault.
 
 Phone-side **Clear Watch Vault** intentionally deletes synchronized `PHONE` records only. It cannot
 erase watch-created records; those require local confirmation or **Erase Watch Vault**.

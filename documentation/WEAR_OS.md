@@ -13,44 +13,65 @@ watch-only workflow.
 1. Launch Vault Nest on the watch.
 2. Choose **Set up on this watch**.
 3. Create and confirm a 4–6 digit Watch PIN.
-4. Choose **Generate password**, preview or regenerate the 20-character password, select a label,
-   and choose **Save on watch**.
-5. Open the saved entry to reveal it for ten seconds, copy it, or delete it after confirmation.
+4. Choose **Generate password**, then tap **Email**, **Wi-Fi**, or **Work** to save.
+   To enter a label of up to 24 characters, choose **Custom label** and **Save on watch**.
+   Use **Preview password** to see or regenerate the password before saving.
+5. At the first save, read the storage notice and choose **Save this password**. Find the same
+   information later under **Watch-only storage**.
+6. Open the saved entry to reveal it for ten seconds, copy it, rename it, or delete it after
+   confirmation. **Regenerate password → Replace password** saves a new password under the
+   same label after confirmation. The old password is discarded.
 
 First launch deliberately exposes no phone-dependent route. Optional synchronization is configured
 from the Android application after the independent watch vault is already usable.
+You can keep creating watch-only passwords after syncing. Synced credentials are read-only on
+the watch. Edit or remove them from the Android vault.
 
 ## Entry limits and ownership
 
 Both capacities are configured in `src/environments/watch-vault.environment.ts`:
 
-- `WATCH_VAULT_MAX_ENTRIES` limits credentials synchronized from the phone; default `5`.
-- `WATCH_VAULT_MAX_LOCAL_ENTRIES` limits passwords created on the watch; default `5`.
+- `WATCH_VAULT_MAX_ENTRIES` limits credentials synchronized from the phone to 15.
+- `WATCH_VAULT_MAX_LOCAL_ENTRIES` limits passwords created on the watch to 5.
+- Each watch can store up to 20 entries under the current configuration.
 
 Wear records carry an origin of `PHONE` or `WATCH`. Records written by older releases have no
 origin and migrate to `PHONE`. A phone synchronization replaces only `PHONE` records. Phone-side
-**Clear Watch Vault** clears only synchronized records. Watch-created records never leave the watch
-and only local deletion or **Erase Watch Vault** can remove them.
+**Clear Watch Vault** clears only synchronized records. Watch-created passwords always require a
+Watch PIN and remain on the watch. Uninstalling Vault Nest, clearing app data, or factory resetting
+the watch permanently deletes them. Android backup and sync cover phone data only.
 
 ## Optional phone synchronization
 
 1. In the Android app, open **Settings → Wear OS** and enable integration.
-2. Open a credential containing a password and choose **Send to Watch**.
-3. Manage the phone-selected set in **Watch Vault** or **Sent watch credentials**.
+2. Open a credential and choose **Send to Watch**. Pick **Password only** or **Username and
+   password** if it has a username. A credential without a username sends its password directly.
+   The title identifies the entry on the watch. Separate email, notes, and other fields stay on
+   the phone.
+3. In **Watch Vault**, new selections default to **Password only**. Turn on **Include username**
+   for individual credentials and choose **Sync to Watch**. Turn it off and sync again to remove
+   a previously shared username. Existing selections from earlier builds default to password
+   only on the next sync.
+4. After an edit, open **Watch Vault** and sync the updated selection. Remove a selected item
+   to remove its watch copy. If the watch was unavailable, reopen **Watch Vault** after reconnecting
+   and choose **Sync to Watch** even when the selection is empty.
+5. Use **Clear Watch Vault** to remove all phone copies. It takes effect on the phone selection
+   after the targeted watches confirm.
 
 Phone and Wear use application ID `com.actionanand.vaultnest.app` and the same signing identity,
 which the Wearable Data Layer requires. Transport payloads are additionally encrypted. The phone
-marks a change as synced only after each targeted watch confirms storing it. Update both apps
-before testing sync with a replacement release. Sync is optional and the Wear manifest declares
+marks a change as synced only after each targeted watch confirms storing it. Offline targets keep
+the operation pending. A Watch PIN created on a watch remains enabled when the phone preference
+is turned off. Use the corrected pair for testing. Sync is optional and the Wear manifest declares
 `com.google.android.wearable.standalone=true`.
 
 ## Build, version, and artifacts
 
 The independent `.github/workflows/build-wear.yml` workflow runs for `main-wear` and by manual
 dispatch. It reads the Android semantic base from `android-version.json` and Wear revision/code
-from `wear-version.json`. For example, Android `1.0.19` and Wear revision `1` produce
-`1.0.19-wear.1`. CI increments only the Wear `versionCode` on `main-wear`; the next build after
-rejected code `2009` is `2010`.
+from `wear-version.json`. The checked-in Android version is `1.0.22` at code 28. Wear is
+`1.0.22-wear.1` at code 2010. The two branch workflows increment their own version codes.
+Confirm that the next expected codes 29 and 2011 are unused in Play Console before uploading.
 
 The workflow validates Play-quality contracts, runs unit tests, builds debug/release APKs and a
 release AAB, verifies the final AAB manifest, verifies signatures, and writes only to
@@ -63,13 +84,14 @@ Required repository secrets are `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALI
 
 ## Play quality contract
 
-- All screens use a `ScalingLazyColumn` and visible `PositionIndicator` (`WO-V8`).
+- Scrollable screens use Wear position indicators. The welcome screen centers the brand and
+  setup button inside the round display and scrolls as needed at larger text sizes (`WO-V8`).
 - Activity, Compose, launcher, and splash surfaces are true black (`WO-V13`).
 - AndroidX SplashScreen displays the 48dp Vault Nest mark (`WO-V15`).
 - Controls are at least 48dp, text remains readable, and round-screen padding is shared.
 - Credential details support swipe-to-dismiss and a visible Back action.
 - PIN hashing and vault file access run off the UI thread; operational failures are recoverable.
-- The full core workflow works with the phone unavailable (`WO-P5`).
+- The full core workflow works with the phone unavailable. WO-P5 applies to non-standalone apps.
 
 Before release, manually validate first launch, PIN setup/unlock, generation, persistence across an
 app restart, reveal/copy/delete, scrolling, and temporary phone loss on 192dp and 227dp round Wear
@@ -85,8 +107,8 @@ for track and reviewer instructions. Suggested listing text follows.
 > store passwords locally, or optionally synchronize selected credentials from the Vault Nest
 > Android app.
 
-Give reviewers this exact path: launch → **Set up on this watch** → create PIN →
-**Generate password** → save → open → reveal/copy → delete.
+The reviewer path is launch → **Set up on this watch** → create PIN → **Generate password** →
+tap **Email** → confirm the first-save notice → open → reveal or copy → delete.
 
 State in Play Console **App access** that standalone setup uses a PIN created during review.
 The repository archives for Wear codes 2009 and 2010 both declare standalone and target API 36.
@@ -100,7 +122,9 @@ Official references: [Wear OS app quality](https://developer.android.com/docs/qu
 
 ## Limitations
 
-- Local creation intentionally generates passwords with preset labels; it is not a full arbitrary
-  username/password editor.
-- Version 1 phone sync is user initiated and does not poll in a permanent background service.
-- Clipboard clearing is best effort across Wear OS versions; viewing is the preferred recovery path.
+- Local creation generates passwords with three presets and an optional custom label.
+- Phone sync is user-initiated. The first official pair uses request-correlated Data Layer
+  messages at wire version 2.
+- Reachability and acknowledgement checks cover known targets. Multi-watch behaviour still
+  needs testing on more than one paired watch, including permanently unpaired targets.
+- Clipboard clearing is best effort across Wear OS versions.

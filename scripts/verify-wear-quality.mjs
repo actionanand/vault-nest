@@ -56,7 +56,8 @@ const checks = [
     'First launch offers complete watch-only setup',
     sources.activity.includes('StandaloneOnboardingScreen(') &&
       sources.activity.includes('Set up on this watch') &&
-      sources.activity.includes('No phone or account is required'),
+      sources.activity.includes('No phone needed.') &&
+      sources.activity.includes('onSetUpOnWatch = { localSetupStarted = true }'),
   ],
   [
     'First launch cannot enter a companion-dependent route',
@@ -73,7 +74,7 @@ const checks = [
     'Watch-only passwords use encrypted persistence and never enter phone sync',
     sources.watchRepository.includes('fun addWatchEntry(') &&
       sources.watchRepository.includes('encryptAtRest(') &&
-      sources.watchTransport.includes('repository.replacePhoneEntries(entries)'),
+      sources.watchTransport.includes('repository.applyPhoneSnapshot(entries,'),
   ],
   [
     'Standalone workflow supports save, reveal, copy, and confirmed local deletion',
@@ -105,23 +106,25 @@ const checks = [
     sources.phonePatch.includes('android:scheme="vaultnest"'),
   ],
   [
-    'Pairing requests persist across temporary disconnects',
-    sources.phoneTransport.includes('PutDataRequest.create(PATH_PAIR_REQUEST)'),
+    'Local saves require a Watch PIN',
+    sources.watchRepository.includes('check(hasPin())') &&
+      sources.activity.includes('Create a Watch PIN first'),
   ],
   [
-    'Pairing responses persist across temporary disconnects',
-    sources.watchTransport.includes('PutDataRequest.create(WatchProtocol.PAIR_PUBLIC_KEY)'),
+    'Pairing responses are bound to the current request',
+    sources.watchTransport.includes('put("requestId", requestId)') &&
+      sources.phoneTransport.includes('operation.id.equals(response.get("requestId"))'),
   ],
   [
-    'Wear service receives persisted Data Layer changes',
-    sources.manifest.includes('com.google.android.gms.wearable.DATA_CHANGED') &&
-      sources.watchTransport.includes('override fun onDataChanged'),
+    'Wear service receives Data Layer messages in the background',
+    sources.manifest.includes('com.google.android.gms.wearable.MESSAGE_RECEIVED') &&
+      sources.watchTransport.includes('override fun onMessageReceived') &&
+      sources.phoneTransport.includes('.sendMessage('),
   ],
   [
     'Secure pairing does not wait for Watch PIN creation',
-    !sources.watchTransport.includes(
-      'if (repository.pinRequired() && !repository.hasPin()) return',
-    ),
+    sources.watchTransport.includes('repository.ownTransportPublicKey()') &&
+      sources.watchTransport.includes('repository.storePhonePublicKey(nodeId, publicKey)'),
   ],
   [
     'Phone and Wear application IDs match',

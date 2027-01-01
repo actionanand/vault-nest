@@ -38,6 +38,14 @@ describe('PasswordGeneratorService', () => {
     }
   });
 
+  it('puts the number at the end when a short two-word password has one digit', () => {
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const password = service.generate({ ...memorableOptions, memorableLength: 8 });
+      expect(password.length).toBe(8);
+      expect(password).toMatch(/\d+$/);
+    }
+  });
+
   it('never truncates memorable words to reach the requested length', () => {
     for (let attempt = 0; attempt < 40; attempt++) {
       const result = service.generateResult({

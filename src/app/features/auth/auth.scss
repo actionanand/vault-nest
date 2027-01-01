@@ -24,6 +24,11 @@
 .auth-card.compact {
   width: min(100%, 29rem);
 }
+.auth-card > app-brand-mark {
+  display: grid;
+  justify-items: center;
+  justify-self: center;
+}
 h1 {
   margin: 0.25rem 0 0.5rem;
   font-size: clamp(1.8rem, 7vw, 2.5rem);

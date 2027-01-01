@@ -5,8 +5,13 @@
         <app-icon name="notify_copy" /><span>Send to notifications</span>
       </button>
     }
-    @if (!item().deletedAt && !item().archived && watchVault.isAndroid()) {
-      <button type="button" class="action-button" (click)="sendToWatch()">
+    @if (!item().deletedAt && !item().archived && canSendToWatch() && watchVault.isAndroid()) {
+      <button
+        type="button"
+        class="action-button"
+        [disabled]="watchVault.busy()"
+        (click)="sendToWatch()"
+      >
         <app-icon name="watch" />
         <span>{{ watchVault.isSelected(item().id) ? 'Update Watch' : 'Send to Watch' }}</span>
       </button>
@@ -164,6 +169,29 @@
     <app-icon name="edit" /><span>Edit item</span>
   </a>
 </article>
+
+<dialog
+  #watchFieldsDialog
+  class="watch-fields-dialog"
+  aria-labelledby="watch-fields-title"
+  aria-describedby="watch-fields-description"
+>
+  <h2 id="watch-fields-title">Send to Watch</h2>
+  <p id="watch-fields-description">
+    Choose which fields to share. The item title labels it on the watch.
+  </p>
+  <div class="watch-fields-actions">
+    <button class="primary-button" type="button" (click)="shareWatchFields(false)">
+      Password only
+    </button>
+    <button class="secondary-button" type="button" (click)="shareWatchFields(true)">
+      Username and password
+    </button>
+    <form method="dialog">
+      <button class="quiet-button" type="submit">Cancel</button>
+    </form>
+  </div>
+</dialog>
 
 <app-action-dialog
   [open]="wearSettingsDialogOpen()"

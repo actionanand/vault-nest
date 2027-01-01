@@ -24,6 +24,7 @@ import java.security.SecureRandom
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
+import java.time.Instant
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
@@ -32,6 +33,8 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 enum class WatchEntryOrigin { PHONE, WATCH }
+
+internal const val WATCH_PASSWORD_LABEL_MAX_LENGTH = 24
 
 data class WatchEntry(
     val id: String,
@@ -44,7 +47,9 @@ data class WatchEntry(
 
 data class PinResult(val success: Boolean, val waitMillis: Long = 0)
 
-class WatchVaultRepository private constructor(context: Context) {
+data class WatchAccessState(val configured: Boolean, val hasPin: Boolean, val requiresPin: Boolean)
+
+class WatchVaultRepository internal constructor(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
     private val vaultFile = File(context.filesDir, "watch-vault-v1.enc")
     private val temporaryVaultFile = File(context.filesDir, "watch-vault-v1.tmp")
@@ -59,11 +64,15 @@ class WatchVaultRepository private constructor(context: Context) {
     }
 
     @Synchronized
-    fun replace(entries: List<WatchEntry>) {
+    fun visibleEntries(unlocked: Boolean): List<WatchEntry> =
+        if (!unlocked && accessState().requiresPin) emptyList() else entries()
+
+    @Synchronized
+    private fun replace(entries: List<WatchEntry>) {
         WatchPayloadValidator.validate(
             WatchProtocol.VERSION,
             entries,
-            BuildConfig.WATCH_VAULT_MAX_ENTRIES + BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
+            BuildConfig.WATCH_VAULT_MAX_TOTAL_ENTRIES,
         )
         WatchEntryCollection.validateLimits(
             entries,
@@ -87,30 +96,35 @@ class WatchVaultRepository private constructor(context: Context) {
     }
 
     @Synchronized
-    fun clearEntries() {
+    private fun clearEntries() {
         if (vaultFile.exists()) check(vaultFile.delete()) { "Watch Vault could not be erased" }
         entryChanges.update { it + 1 }
     }
 
     @Synchronized
     fun replacePhoneEntries(entries: List<WatchEntry>) {
-        replace(
-            WatchEntryCollection.mergePhoneEntries(
-                this.entries(),
-                entries,
-                BuildConfig.WATCH_VAULT_MAX_ENTRIES,
-                BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
-            ),
+        val current = this.entries()
+        val merged = WatchEntryCollection.mergePhoneEntries(
+            current,
+            entries,
+            BuildConfig.WATCH_VAULT_MAX_ENTRIES,
+            BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
         )
+        val currentPhoneEntries = current.filter { it.origin == WatchEntryOrigin.PHONE }
+        val mergedPhoneEntries = merged.filter { it.origin == WatchEntryOrigin.PHONE }
+        if (mergedPhoneEntries != currentPhoneEntries) replace(merged)
     }
 
     @Synchronized
     fun clearPhoneEntries() {
-        replace(WatchEntryCollection.clearPhoneEntries(entries()))
+        val current = entries()
+        val remaining = WatchEntryCollection.clearPhoneEntries(current)
+        if (remaining.size != current.size) replace(remaining)
     }
 
     @Synchronized
-    fun addWatchEntry(entry: WatchEntry) {
+    fun addWatchEntry(entry: WatchEntry, storageNoticeAccepted: Boolean = false) {
+        check(hasPin()) { "Create a Watch PIN before saving a watch-only password." }
         replace(
             WatchEntryCollection.addLocalEntry(
                 entries(),
@@ -119,38 +133,67 @@ class WatchVaultRepository private constructor(context: Context) {
                 BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
             ),
         )
+        if (storageNoticeAccepted) preferences.edit().putBoolean(LOCAL_STORAGE_NOTICE, true).apply()
     }
+
+    fun localStorageNoticeAcknowledged(): Boolean = preferences.getBoolean(LOCAL_STORAGE_NOTICE, false)
 
     @Synchronized
     fun deleteWatchEntry(id: String) {
-        replace(WatchEntryCollection.deleteLocalEntry(entries(), id))
+        check(hasPin()) { "A Watch PIN is required." }
+        val current = entries()
+        val remaining = WatchEntryCollection.deleteLocalEntry(current, id)
+        check(remaining.size < current.size) { "Only watch-only entries can be deleted here." }
+        replace(remaining)
     }
 
-    fun hasPin(): Boolean = preferences.contains(PIN_HASH)
+    fun renameWatchEntry(id: String, label: String) {
+        val title = label.trim()
+        require(title.isNotEmpty() && title.length <= WATCH_PASSWORD_LABEL_MAX_LENGTH) { "Invalid label" }
+        editWatchEntry(id) { it.copy(title = title) }
+    }
 
-    fun integrationConfigured(): Boolean = preferences.contains(PIN_REQUIRED)
-
-    fun pinRequired(): Boolean = preferences.getBoolean(PIN_REQUIRED, true)
-
-    fun configureInitialPinRequirement(required: Boolean) {
-        if (!integrationConfigured()) setPinRequired(required)
+    fun regenerateWatchPassword(id: String) {
+        editWatchEntry(id) { entry -> entry.copy(password = WatchPasswordGenerator.generate()) }
     }
 
     @Synchronized
-    fun setPinRequired(required: Boolean) {
-        if (!required && runCatching { entries().any { it.origin == WatchEntryOrigin.WATCH } }.getOrDefault(true)) {
-            preferences.edit().putBoolean(PIN_REQUIRED, true).apply()
-            return
+    private fun editWatchEntry(id: String, edit: (WatchEntry) -> WatchEntry) {
+        check(hasPin()) { "A Watch PIN is required." }
+        val current = entries()
+        val index = current.indexOfFirst { it.id == id && it.origin == WatchEntryOrigin.WATCH }
+        check(index >= 0) { "Only watch-only entries can be edited here." }
+        val updated = edit(current[index])
+        if (updated == current[index]) return
+        replace(current.toMutableList().apply {
+            this[index] = updated.copy(updatedAt = Instant.now().toString())
+        })
+    }
+
+    private fun hasPin(): Boolean = preferences.contains(PIN_HASH) && preferences.contains(PIN_SALT)
+
+    @Synchronized
+    fun accessState(): WatchAccessState {
+        val hasPin = hasPin()
+        val requiresPin = hasPin || preferences.getBoolean(PIN_REQUIRED, true) ||
+            runCatching { entries().any { it.origin == WatchEntryOrigin.WATCH } }.getOrDefault(true)
+        return WatchAccessState(preferences.contains(PIN_REQUIRED), hasPin, requiresPin)
+    }
+
+    @Synchronized
+    fun applyPhoneSnapshot(entries: List<WatchEntry>, pinRequired: Boolean) {
+        // Enable protection before displaying any newly synced records.
+        if (pinRequired) setPhonePinPreference(true)
+        replacePhoneEntries(entries)
+        if (!pinRequired) setPhonePinPreference(false)
+    }
+
+    private fun setPhonePinPreference(required: Boolean) {
+        if (!preferences.contains(PIN_REQUIRED) || preferences.getBoolean(PIN_REQUIRED, true) != required) {
+            check(preferences.edit().putBoolean(PIN_REQUIRED, required).commit()) {
+                "Watch PIN preference could not be saved."
+            }
         }
-        val editor = preferences.edit().putBoolean(PIN_REQUIRED, required)
-        if (!required) {
-            editor
-                .remove(PIN_SALT)
-                .remove(PIN_HASH)
-                .putInt(PIN_FAILURES, 0)
-                .remove(PIN_LOCK_UNTIL)
-        }
-        editor.apply()
     }
 
     fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
@@ -161,7 +204,9 @@ class WatchVaultRepository private constructor(context: Context) {
         preferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    @Synchronized
     fun setupPin(pin: String) {
+        check(!hasPin()) { "The Watch PIN is already configured." }
         require(pin.matches(Regex("\\d{4,6}"))) { "PIN must contain 4 to 6 digits" }
         val salt = ByteArray(16).also(RANDOM::nextBytes)
         val hash = PinHasher.hash(pin.toCharArray(), salt)
@@ -174,6 +219,7 @@ class WatchVaultRepository private constructor(context: Context) {
             .commit()) { "Watch PIN could not be persisted" }
     }
 
+    @Synchronized
     fun verifyPin(pin: String): PinResult {
         val now = System.currentTimeMillis()
         val lockUntil = preferences.getLong(PIN_LOCK_UNTIL, 0)
@@ -208,8 +254,19 @@ class WatchVaultRepository private constructor(context: Context) {
     }
 
     fun storePhonePublicKey(nodeId: String, encoded: ByteArray) {
+        val preference = "$PHONE_KEY_PREFIX$nodeId"
+        if (preferences.getString(preference, null) == Base64.encodeToString(encoded, Base64.NO_WRAP)) return
         val key = java.security.KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded))
-        preferences.edit().putString("$PHONE_KEY_PREFIX$nodeId", Base64.encodeToString(key.encoded, Base64.NO_WRAP)).apply()
+        preferences.edit().putString(preference, Base64.encodeToString(key.encoded, Base64.NO_WRAP)).apply()
+    }
+
+    @Synchronized
+    fun ownTransportPublicKey(): PublicKey {
+        val encoded = preferences.getString(PAIR_PUBLIC, null)
+        if (encoded == null || !preferences.contains(PAIR_PRIVATE)) return ownTransportKeyPair().public
+        return java.security.KeyFactory.getInstance("EC").generatePublic(
+            X509EncodedKeySpec(Base64.decode(encoded, Base64.NO_WRAP)),
+        )
     }
 
     @Synchronized
@@ -345,6 +402,7 @@ class WatchVaultRepository private constructor(context: Context) {
         private const val PIN_FAILURES = "pin_failures"
         private const val PIN_LOCK_UNTIL = "pin_lock_until"
         private const val PIN_REQUIRED = "pin_required"
+        private const val LOCAL_STORAGE_NOTICE = "local_storage_notice"
         private const val PAIR_PUBLIC = "pair_public"
         private const val PAIR_PRIVATE = "pair_private"
         private const val PHONE_KEY_PREFIX = "phone_key_"
@@ -356,7 +414,9 @@ class WatchVaultRepository private constructor(context: Context) {
 }
 
 object WatchProtocol {
-    const val VERSION = 1
+    const val VERSION = 2
+    const val MAX_MESSAGE_BYTES = 100 * 1024
+    const val MAX_PAIR_BYTES = 1024
     const val PAIR_REQUEST = "/vaultnest/watch/pair/request"
     const val PAIR_PUBLIC_KEY = "/vaultnest/watch/pair/public-key"
     const val SYNC = "/vaultnest/watch/sync"

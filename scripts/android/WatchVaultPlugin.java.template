@@ -14,14 +14,14 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.tasks.OnFailureListener;
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.Tasks;
 import com.google.android.gms.wearable.CapabilityClient;
-import com.google.android.gms.wearable.DataClient;
-import com.google.android.gms.wearable.DataEvent;
-import com.google.android.gms.wearable.DataEventBuffer;
+import com.google.android.gms.wearable.CapabilityInfo;
 import com.google.android.gms.wearable.MessageClient;
 import com.google.android.gms.wearable.MessageEvent;
 import com.google.android.gms.wearable.Node;
-import com.google.android.gms.wearable.PutDataRequest;
 import com.google.android.gms.wearable.Wearable;
 
 import org.json.JSONArray;
@@ -39,11 +39,15 @@ import java.security.SecureRandom;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
-import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyAgreement;
@@ -53,12 +57,12 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 @CapacitorPlugin(name = "WatchVault")
-public final class WatchVaultPlugin extends Plugin implements
-  MessageClient.OnMessageReceivedListener,
-  DataClient.OnDataChangedListener {
-  private static final int PROTOCOL_VERSION = 1;
+public final class WatchVaultPlugin extends Plugin implements MessageClient.OnMessageReceivedListener {
+  private static final int PROTOCOL_VERSION = 2;
   private static final int MAX_ENTRIES = __MAX_ENTRIES__;
-  private static final int PAIRING_WAIT_ATTEMPTS = 60;
+  private static final int MAX_PLAINTEXT_BYTES = 70_000;
+  private static final int MAX_RESPONSE_BYTES = 1024;
+  private static final long PAIR_TIMEOUT_MS = 20_000L;
   private static final long ACK_TIMEOUT_MS = 15_000L;
   private static final String PATH_PAIR_REQUEST = "/vaultnest/watch/pair/request";
   private static final String PATH_PAIR_KEY = "/vaultnest/watch/pair/public-key";
@@ -70,301 +74,371 @@ public final class WatchVaultPlugin extends Plugin implements
   private static final String PHONE_WRAP_KEY_ALIAS = "vault_nest_watch_phone_wrap_v1";
   private static final String PREFERENCES = "vault_nest_watch_trust_v1";
   private static final String PEER_PREFIX = "peer_";
+  private static final String KNOWN_WATCHES = "credential_target_nodes";
   private static final SecureRandom RANDOM = new SecureRandom();
   private final Handler handler = new Handler(Looper.getMainLooper());
+  private Task<Void> listenerReady;
   private PendingOperation pending;
 
   private static final class PendingOperation {
     final String id = UUID.randomUUID().toString();
     final PluginCall call;
-    final List<Node> nodes;
     final String path;
-    final JSONObject payload;
-    final Set<String> awaiting = new HashSet<>();
     final int count;
     final String expectedStatus;
+    final Set<String> pairing = new HashSet<>();
+    final Set<String> awaiting = new HashSet<>();
+    final Map<String, PublicKey> peers = new HashMap<>();
+    byte[] plaintext;
+    KeyPair phoneKeys;
+    Runnable timeout;
 
-    PendingOperation(PluginCall call, List<Node> nodes, String path, JSONObject payload) {
+    PendingOperation(PluginCall call, String path, int count) {
       this.call = call;
-      this.nodes = nodes;
       this.path = path;
-      this.payload = payload;
-      JSONArray entries = payload.optJSONArray("entries");
-      count = entries == null ? 0 : entries.length();
+      this.count = count;
       expectedStatus = PATH_CLEAR.equals(path) ? "cleared" : "synced";
+    }
+  }
+
+  private static final class Targets {
+    final Set<String> reachable;
+    final Set<String> offline;
+
+    Targets(Set<String> reachable, Set<String> offline) {
+      this.reachable = reachable;
+      this.offline = offline;
     }
   }
 
   @Override
   public void load() {
     try {
-      Wearable.getMessageClient(getContext()).addListener(this);
-      Wearable.getDataClient(getContext()).addListener(this);
-    } catch (Exception ignored) {
-      // The phone app remains usable when Google Play Services Wearable APIs are unavailable.
+      listenerReady = Wearable.getMessageClient(getContext()).addListener(this);
+    } catch (Exception error) {
+      listenerReady = Tasks.forException(error);
     }
   }
 
   @Override
   protected void handleOnDestroy() {
     handler.post(() -> {
-      if (pending != null) fail(pending, "Watch Vault closed. Reopen it and check the watch before retrying.");
+      if (pending != null) fail(pending, "Watch Vault closed. Open it and retry any pending changes.");
     });
     try {
       Wearable.getMessageClient(getContext()).removeListener(this);
-      Wearable.getDataClient(getContext()).removeListener(this);
     } catch (Exception ignored) {
-      // Nothing was registered when Wearable APIs were unavailable.
+      // The bridge can outlive an unavailable Google Play services client.
     }
     super.handleOnDestroy();
   }
 
   @PluginMethod
   public void getStatus(PluginCall call) {
-    Wearable.getCapabilityClient(getContext())
-      .getCapability(CAPABILITY_WATCH_VAULT, CapabilityClient.FILTER_REACHABLE)
-      .addOnSuccessListener(capability -> {
-        List<Node> nodes = new ArrayList<>(capability.getNodes());
-        int paired = 0;
-        for (Node node : nodes) if (peerKey(node.getId()) != null) paired++;
-        JSObject result = new JSObject();
-        result.put("available", true);
-        result.put("connected", !nodes.isEmpty());
-        result.put("nodeCount", nodes.size());
-        result.put("pairedNodeCount", paired);
-        String acknowledgedAt = preferences().getString("last_ack_at", null);
-        if (acknowledgedAt != null) result.put("lastAcknowledgedAt", acknowledgedAt);
-        if (nodes.isEmpty()) {
-          Wearable.getNodeClient(getContext()).getConnectedNodes()
-            .addOnCompleteListener(task -> {
-              result.put("connectionHint", unavailableWatchMessage(
-                task.isSuccessful() && !task.getResult().isEmpty()
-              ));
-              call.resolve(result);
-            });
-        } else {
+    discoverTargets(targets -> {
+      JSObject result = new JSObject();
+      result.put("available", true);
+      result.put("connected", !targets.reachable.isEmpty());
+      result.put("nodeCount", targets.reachable.size());
+      result.put("unreachableNodeCount", targets.offline.size());
+      int paired = 0;
+      for (String nodeId : targets.reachable) {
+        if (preferences().contains(PEER_PREFIX + nodeId)) paired++;
+      }
+      result.put("pairedNodeCount", paired);
+      if (!targets.offline.isEmpty()) {
+        result.put("connectionHint", offlineMessage(targets));
+      } else if (targets.reachable.isEmpty()) {
+        Wearable.getNodeClient(getContext()).getConnectedNodes().addOnCompleteListener(task -> {
+          result.put("connectionHint", unavailableWatchMessage(task));
           call.resolve(result);
-        }
-      })
-      .addOnFailureListener(error -> call.reject("Unable to read connected Wear OS devices."));
+        });
+        return;
+      }
+      call.resolve(result);
+    }, error -> call.reject("Watch status is unavailable. Check Google Play services and refresh."));
   }
 
   @PluginMethod
   public void sync(PluginCall call) {
     JSArray entries = call.getArray("entries", new JSArray());
-    boolean pinRequired = Boolean.TRUE.equals(call.getBoolean("pinRequired", true));
     if (entries.length() > MAX_ENTRIES) {
       call.reject("Maximum " + MAX_ENTRIES + " Watch Vault passwords.");
       return;
     }
-    Wearable.getCapabilityClient(getContext())
-      .getCapability(CAPABILITY_WATCH_VAULT, CapabilityClient.FILTER_REACHABLE)
-      .addOnSuccessListener(capability -> sendSync(
-        call, new ArrayList<>(capability.getNodes()), entries, pinRequired
-      ))
-      .addOnFailureListener(error -> call.reject("Unable to find a connected Wear OS device."));
+    handler.post(() -> begin(call, PATH_SYNC, entries, Boolean.TRUE.equals(call.getBoolean("pinRequired", true))));
   }
 
   @PluginMethod
   public void clear(PluginCall call) {
-    Wearable.getCapabilityClient(getContext())
-      .getCapability(CAPABILITY_WATCH_VAULT, CapabilityClient.FILTER_REACHABLE)
-      .addOnSuccessListener(capability -> {
-        List<Node> nodes = new ArrayList<>(capability.getNodes());
-        JSONObject payload = new JSONObject();
-        try {
-          payload.put("version", PROTOCOL_VERSION);
-          payload.put("timestamp", System.currentTimeMillis());
-          sendEncryptedOperation(call, nodes, PATH_CLEAR, payload);
-        } catch (Exception error) {
-          call.reject("Watch Vault clear request could not be prepared.");
-        }
-      })
-      .addOnFailureListener(error -> call.reject("Unable to find a connected Wear OS device."));
+    handler.post(() -> begin(call, PATH_CLEAR, new JSArray(), true));
   }
 
   @PluginMethod
   public void reset(PluginCall call) {
-    handler.post(() -> resetTrust(call));
+    handler.post(() -> {
+      if (pending != null) {
+        call.reject("Wait for the current Watch Vault operation before resetting trust.");
+        return;
+      }
+      try {
+        KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
+        keyStore.load(null);
+        if (keyStore.containsAlias(PHONE_WRAP_KEY_ALIAS)) keyStore.deleteEntry(PHONE_WRAP_KEY_ALIAS);
+        Set<String> watchIds = knownWatches();
+        if (!preferences().edit().clear().putStringSet(KNOWN_WATCHES, watchIds).commit()) {
+          throw new IllegalStateException("Could not persist Watch Vault trust reset.");
+        }
+        JSObject result = new JSObject();
+        result.put("success", true);
+        call.resolve(result);
+      } catch (Exception error) {
+        call.reject("Watch trust could not be reset.");
+      }
+    });
   }
 
-  private void resetTrust(PluginCall call) {
-    if (pending != null) {
-      call.reject("Wait for the current Watch Vault operation before resetting trust.");
-      return;
-    }
+  private void discoverTargets(Consumer<Targets> onFound, OnFailureListener onFailure) {
     try {
-      KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
-      keyStore.load(null);
-      if (keyStore.containsAlias(PHONE_WRAP_KEY_ALIAS)) keyStore.deleteEntry(PHONE_WRAP_KEY_ALIAS);
-      preferences().edit().clear().apply();
-      JSObject result = new JSObject();
-      result.put("success", true);
-      call.resolve(result);
+      CapabilityClient capabilities = Wearable.getCapabilityClient(getContext());
+      Task<CapabilityInfo> reachable = capabilities.getCapability(CAPABILITY_WATCH_VAULT, CapabilityClient.FILTER_REACHABLE);
+      Task<CapabilityInfo> all = capabilities.getCapability(CAPABILITY_WATCH_VAULT, CapabilityClient.FILTER_ALL);
+      Tasks.whenAll(reachable, all).addOnSuccessListener(ignored -> {
+        Set<String> online = new HashSet<>();
+        for (Node node : reachable.getResult().getNodes()) online.add(node.getId());
+        Set<String> offline = knownWatches();
+        for (Node node : all.getResult().getNodes()) offline.add(node.getId());
+        offline.removeAll(online);
+        onFound.accept(new Targets(online, offline));
+      }).addOnFailureListener(onFailure);
     } catch (Exception error) {
-      call.reject("Watch trust could not be reset.");
+      onFailure.onFailure(error);
     }
   }
 
-  private void sendSync(PluginCall call, List<Node> nodes, JSArray entries, boolean pinRequired) {
-    try {
-      JSONObject payload = new JSONObject();
-      payload.put("version", PROTOCOL_VERSION);
-      payload.put("timestamp", System.currentTimeMillis());
-      payload.put("pinRequired", pinRequired);
-      payload.put("entries", new JSONArray(entries.toString()));
-      sendEncryptedOperation(call, nodes, PATH_SYNC, payload);
-    } catch (Exception error) {
-      call.reject("Watch Vault payload could not be prepared.");
-    }
+  private Set<String> knownWatches() {
+    return new HashSet<>(preferences().getStringSet(KNOWN_WATCHES, Collections.emptySet()));
   }
 
-  private void sendEncryptedOperation(PluginCall call, List<Node> nodes, String path, JSONObject payload) {
-    if (nodes.isEmpty()) {
-      Wearable.getNodeClient(getContext()).getConnectedNodes()
-        .addOnCompleteListener(task -> call.reject(unavailableWatchMessage(
-          task.isSuccessful() && !task.getResult().isEmpty()
-        )));
-      return;
-    }
+  private String offlineMessage(Targets targets) {
+    return targets.offline.size() == 1
+      ? "A Watch Vault device is offline. Reconnect it and retry pending changes."
+      : targets.offline.size() + " Watch Vault devices are offline. Reconnect them and retry pending changes.";
+  }
+
+  private String unavailableWatchMessage(Task<List<Node>> task) {
+    return task.isSuccessful() && !task.getResult().isEmpty()
+      ? "Vault Nest is unavailable on the connected watch. Install or update the watch app, open it, and retry."
+      : "No Wear OS watch is reachable. Check pairing and connection, then retry.";
+  }
+
+  private void begin(PluginCall call, String path, JSArray entries, boolean pinRequired) {
     if (pending != null) {
       call.reject("Another Watch Vault operation is still in progress.");
       return;
     }
-    PendingOperation operation = new PendingOperation(call, nodes, path, payload);
+    PendingOperation operation = new PendingOperation(call, path, entries.length());
     pending = operation;
     try {
-      payload.put("requestId", operation.id);
-      KeyPair phoneKeys = phoneKeyPair();
-      waitForPairing(operation, phoneKeys, PAIRING_WAIT_ATTEMPTS);
-    } catch (Exception error) {
-      fail(operation, "Watch Vault could not start secure synchronization. Try again.");
-    }
-  }
-
-  private String unavailableWatchMessage(boolean hasConnectedDevice) {
-    return hasConnectedDevice
-      ? "Install or update Vault Nest on the connected watch, open it, and try again."
-      : "No Wear OS watch is reachable. Check that the watch is paired and connected, then try again.";
-  }
-
-  private void sendToWatches(PendingOperation operation, KeyPair phoneKeys) {
-    try {
-      for (Node node : operation.nodes) operation.awaiting.add(node.getId());
-      for (Node node : operation.nodes) {
-        byte[] encrypted = encrypt(
-          operation.path,
-          operation.payload.toString().getBytes(StandardCharsets.UTF_8),
-          phoneKeys,
-          peerKey(node.getId())
-        );
-        Wearable.getMessageClient(getContext()).sendMessage(node.getId(), operation.path, encrypted)
-          .addOnFailureListener(error -> fail(operation, "A watch disconnected during sync. Reconnect it and try again."));
+      JSONObject payload = new JSONObject().put("version", PROTOCOL_VERSION).put("requestId", operation.id);
+      if (PATH_SYNC.equals(path)) {
+        payload.put("pinRequired", pinRequired);
+        JSONArray transfer = new JSONArray();
+        for (int index = 0; index < entries.length(); index++) {
+          JSONObject entry = entries.getJSONObject(index);
+          transfer.put(new JSONObject()
+              .put("id", entry.get("id"))
+              .put("title", entry.get("title"))
+              .put("username", entry.get("username"))
+              .put("password", entry.get("password"))
+              .put("updatedAt", entry.get("updatedAt")));
+        }
+        payload.put("entries", transfer);
       }
-      handler.postDelayed(() -> fail(
-        operation, "The watch did not confirm the change. Open or update Vault Nest on the watch and try again."
-      ), ACK_TIMEOUT_MS);
-    } catch (Exception error) {
-      fail(operation, "Watch Vault could not be encrypted or sent.");
-    }
-  }
-
-  private void waitForPairing(PendingOperation operation, KeyPair phoneKeys, int attemptsRemaining) {
-    if (pending != operation) return;
-    if (attemptsRemaining <= 0) {
-      fail(operation, "Secure pairing timed out. Open or update Vault Nest on the connected watch and try again.");
-      return;
-    }
-    try {
-      boolean waiting = false;
-      for (Node node : operation.nodes) {
-        if (peerKey(node.getId()) != null) continue;
-        waiting = true;
-        sendPairRequest(node, phoneKeys.getPublic(), operation.payload.optBoolean("pinRequired", true));
-      }
-      if (!waiting) {
-        sendToWatches(operation, phoneKeys);
+      operation.plaintext = payload.toString().getBytes(StandardCharsets.UTF_8);
+      if (operation.plaintext.length > MAX_PLAINTEXT_BYTES) {
+        fail(operation, "The selected credentials are too large for the watch. Shorten the fields or select fewer items.");
         return;
       }
-      handler.postDelayed(() -> waitForPairing(operation, phoneKeys, attemptsRemaining - 1), 1000L);
+      setTimeout(operation, PAIR_TIMEOUT_MS, "Secure pairing timed out. Open or update Vault Nest on the watch and retry.");
+      listenerReady.addOnSuccessListener(ignored -> discoverTargets(
+        targets -> preparePairing(operation, targets),
+        error -> fail(operation, "Watch discovery failed. Check Google Play services and reconnect the watch.")
+      )).addOnFailureListener(error -> fail(operation, "Watch communication is unavailable. Check Google Play services."));
     } catch (Exception error) {
-      fail(operation, "Secure watch pairing could not be completed. Reconnect the watch and try again.");
+      fail(operation, "Watch Vault could not prepare the operation.");
     }
   }
 
-  private void fail(PendingOperation operation, String message) {
+  private void preparePairing(PendingOperation operation, Targets targets) {
     if (pending != operation) return;
-    pending = null;
-    operation.call.reject(message);
-  }
-
-  private void handleAcknowledgement(String sourceNodeId, JSONObject ack) {
-    PendingOperation operation = pending;
-    if (operation == null || !operation.id.equals(ack.optString("requestId"))
-        || !operation.awaiting.contains(sourceNodeId)) return;
-    if (!operation.expectedStatus.equals(ack.optString("status"))
-        || operation.count != ack.optInt("count", -1)) {
-      fail(operation, "The watch could not save the change. Open Vault Nest on the watch and try again.");
+    if (!targets.offline.isEmpty()) {
+      fail(operation, offlineMessage(targets));
       return;
     }
-    operation.awaiting.remove(sourceNodeId);
-    if (!operation.awaiting.isEmpty()) return;
-    pending = null;
-    preferences().edit().putString("last_ack_at", java.time.Instant.now().toString()).apply();
-    JSObject result = new JSObject();
-    result.put("success", true);
-    result.put("count", operation.count);
-    result.put("nodeCount", operation.nodes.size());
-    operation.call.resolve(result);
+    if (targets.reachable.isEmpty()) {
+      Wearable.getNodeClient(getContext()).getConnectedNodes()
+        .addOnCompleteListener(task -> fail(operation, unavailableWatchMessage(task)));
+      return;
+    }
+    try {
+      operation.phoneKeys = phoneKeyPair();
+      for (String nodeId : targets.reachable) {
+        PublicKey peer = savedWatchKey(nodeId);
+        if (peer == null) operation.pairing.add(nodeId);
+        else operation.peers.put(nodeId, peer);
+      }
+      if (operation.pairing.isEmpty()) {
+        sendToWatches(operation);
+        return;
+      }
+      byte[] request = new JSONObject()
+        .put("version", PROTOCOL_VERSION)
+        .put("requestId", operation.id)
+        .put("publicKey", Base64.encodeToString(operation.phoneKeys.getPublic().getEncoded(), Base64.NO_WRAP))
+        .toString().getBytes(StandardCharsets.UTF_8);
+      requestPairing(operation, request);
+    } catch (Exception error) {
+      fail(operation, "Secure watch pairing could not be started. Open both apps and retry.");
+    }
   }
 
-  private void sendPairRequest(Node node, PublicKey phonePublicKey, boolean pinRequired) throws Exception {
-    JSONObject request = new JSONObject();
-    request.put("version", PROTOCOL_VERSION);
-    request.put("pinRequired", pinRequired);
-    request.put("timestamp", System.currentTimeMillis());
-    request.put("publicKey", Base64.encodeToString(phonePublicKey.getEncoded(), Base64.NO_WRAP));
-    byte[] payload = request.toString().getBytes(StandardCharsets.UTF_8);
-    Wearable.getDataClient(getContext()).putDataItem(
-      PutDataRequest.create(PATH_PAIR_REQUEST).setData(payload).setUrgent()
-    );
-    Wearable.getMessageClient(getContext()).sendMessage(node.getId(), PATH_PAIR_REQUEST, payload);
+  private void requestPairing(PendingOperation operation, byte[] request) {
+    if (pending != operation || operation.pairing.isEmpty()) return;
+    try {
+      MessageClient messages = Wearable.getMessageClient(getContext());
+      for (String nodeId : operation.pairing) {
+        messages.sendMessage(nodeId, PATH_PAIR_REQUEST, request);
+      }
+      handler.postDelayed(() -> requestPairing(operation, request), 1000L);
+    } catch (Exception error) {
+      fail(operation, "Secure watch pairing could not connect. Reconnect the watch and retry.");
+    }
+  }
+
+  private void confirmPairing(PendingOperation operation, String nodeId, byte[] bytes) {
+    if (pending != operation || !operation.pairing.contains(nodeId)) return;
+    try {
+      JSONObject response = operationResponse(operation, bytes);
+      byte[] encoded = Base64.decode(response.getString("publicKey"), Base64.NO_WRAP);
+      PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(encoded));
+      operation.peers.put(nodeId, key);
+      operation.pairing.remove(nodeId);
+      preferences().edit()
+        .putString(PEER_PREFIX + nodeId, Base64.encodeToString(key.getEncoded(), Base64.NO_WRAP)).apply();
+      if (operation.pairing.isEmpty()) sendToWatches(operation);
+    } catch (Exception error) {
+      // Only the current valid pairing response can advance the operation.
+    }
+  }
+
+  private PublicKey savedWatchKey(String nodeId) {
+    String encoded = preferences().getString(PEER_PREFIX + nodeId, null);
+    if (encoded == null) return null;
+    try {
+      return KeyFactory.getInstance("EC")
+        .generatePublic(new X509EncodedKeySpec(Base64.decode(encoded, Base64.NO_WRAP)));
+    } catch (Exception invalid) {
+      // Previous builds recorded a marker in place of the public key.
+      return null;
+    }
+  }
+
+  private void sendToWatches(PendingOperation operation) {
+    try {
+      Set<String> watchIds = knownWatches();
+      if (watchIds.addAll(operation.peers.keySet()) &&
+          !preferences().edit().putStringSet(KNOWN_WATCHES, watchIds).commit()) {
+        throw new IllegalStateException("Could not persist target watches.");
+      }
+      operation.awaiting.addAll(operation.peers.keySet());
+      setTimeout(operation, ACK_TIMEOUT_MS,
+        "Some watches did not confirm the change. Reconnect them and retry the pending changes.");
+      for (Map.Entry<String, PublicKey> peer : operation.peers.entrySet()) {
+        byte[] encrypted = encrypt(operation.path, operation.plaintext, operation.phoneKeys, peer.getValue());
+        Wearable.getMessageClient(getContext()).sendMessage(peer.getKey(), operation.path, encrypted)
+          .addOnFailureListener(error -> fail(operation,
+            "A watch disconnected during sync. Some changes may already be saved. Reconnect all watches and retry."));
+      }
+    } catch (Exception error) {
+      fail(operation, "Watch Vault could not send or record the operation. Reconnect the watches and retry.");
+    }
   }
 
   @Override
   public void onMessageReceived(MessageEvent event) {
-    handlePeerMessage(event.getPath(), event.getSourceNodeId(), event.getData());
-  }
-
-  @Override
-  public void onDataChanged(DataEventBuffer events) {
-    for (DataEvent event : events) {
-      if (event.getType() != DataEvent.TYPE_CHANGED) continue;
-      String path = event.getDataItem().getUri().getPath();
-      String sourceNodeId = event.getDataItem().getUri().getHost();
-      byte[] data = event.getDataItem().getData();
-      if (path == null || sourceNodeId == null || data == null) continue;
-      handlePeerMessage(path, sourceNodeId, data);
-    }
-  }
-
-  private void handlePeerMessage(String path, String sourceNodeId, byte[] data) {
-    try {
-      if (PATH_PAIR_KEY.equals(path)) {
-        JSONObject response = new JSONObject(new String(data, StandardCharsets.UTF_8));
-        if (response.optInt("version", -1) != PROTOCOL_VERSION) return;
-        byte[] encoded = Base64.decode(response.getString("publicKey"), Base64.NO_WRAP);
-        PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(encoded));
-        preferences().edit().putString(PEER_PREFIX + sourceNodeId,
-          Base64.encodeToString(key.getEncoded(), Base64.NO_WRAP)).apply();
-      } else if (PATH_ACK.equals(path)) {
-        JSONObject ack = new JSONObject(new String(data, StandardCharsets.UTF_8));
-        if (ack.optInt("version", -1) != PROTOCOL_VERSION) return;
-        handler.post(() -> handleAcknowledgement(sourceNodeId, ack));
+    if (event.getData().length > MAX_RESPONSE_BYTES) return;
+    handler.post(() -> {
+      PendingOperation operation = pending;
+      if (operation == null) return;
+      String nodeId = event.getSourceNodeId();
+      if (PATH_PAIR_KEY.equals(event.getPath())) {
+        confirmPairing(operation, nodeId, event.getData());
+      } else if (PATH_ACK.equals(event.getPath())) {
+        confirmAcknowledgement(operation, nodeId, event.getData());
       }
-    } catch (Exception ignored) {
-      // Invalid or unsupported messages are deliberately ignored without logging payload data.
+    });
+  }
+
+  private void setTimeout(PendingOperation operation, long duration, String message) {
+    if (operation.timeout != null) handler.removeCallbacks(operation.timeout);
+    operation.timeout = () -> fail(operation, message);
+    handler.postDelayed(operation.timeout, duration);
+  }
+
+  private void finish(PendingOperation operation) {
+    if (operation.timeout != null) handler.removeCallbacks(operation.timeout);
+    if (operation.plaintext != null) Arrays.fill(operation.plaintext, (byte) 0);
+    pending = null;
+  }
+
+  private void fail(PendingOperation operation, String message) {
+    if (pending != operation) return;
+    if (!operation.awaiting.isEmpty()) {
+      SharedPreferences.Editor edit = preferences().edit();
+      for (String nodeId : operation.awaiting) edit.remove(PEER_PREFIX + nodeId);
+      edit.apply();
     }
+    finish(operation);
+    operation.call.reject(message);
+  }
+
+  private void confirmAcknowledgement(PendingOperation operation, String nodeId, byte[] bytes) {
+    if (pending != operation || !operation.awaiting.contains(nodeId)) return;
+    try {
+      acknowledge(operation, nodeId, operationResponse(operation, bytes));
+    } catch (Exception error) {
+      // A delayed or malformed acknowledgement cannot complete the pending operation.
+    }
+  }
+
+  private JSONObject operationResponse(PendingOperation operation, byte[] bytes) throws Exception {
+    if (bytes.length > MAX_RESPONSE_BYTES) throw new IllegalArgumentException("Oversized response");
+    JSONObject response = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+    if (!Integer.valueOf(PROTOCOL_VERSION).equals(response.get("version"))
+        || !operation.id.equals(response.get("requestId"))) {
+      throw new IllegalArgumentException("Unexpected response");
+    }
+    return response;
+  }
+
+  private void acknowledge(PendingOperation operation, String nodeId, JSONObject response) throws Exception {
+    String status = (String) response.get("status");
+    if ("rejected".equals(status)) {
+      fail(operation, "A watch could not save this change. Open Vault Nest on the watch and retry.");
+      return;
+    }
+    if (!operation.expectedStatus.equals(status) || !Integer.valueOf(operation.count).equals(response.get("count"))) {
+      return;
+    }
+    operation.awaiting.remove(nodeId);
+    if (!operation.awaiting.isEmpty()) return;
+    finish(operation);
+    JSObject result = new JSObject();
+    result.put("success", true);
+    result.put("count", operation.count);
+    result.put("nodeCount", operation.peers.size());
+    operation.call.resolve(result);
   }
 
   private byte[] encrypt(String path, byte[] plaintext, KeyPair ownKeys, PublicKey peer) throws Exception {
@@ -457,19 +531,6 @@ public final class WatchVaultPlugin extends Plugin implements
       .setRandomizedEncryptionRequired(true)
       .build());
     return generator.generateKey();
-  }
-
-  private PublicKey peerKey(String nodeId) {
-    try {
-      String value = preferences().getString(PEER_PREFIX + nodeId, null);
-      if (value == null) return null;
-      return KeyFactory.getInstance("EC").generatePublic(
-        new X509EncodedKeySpec(Base64.decode(value, Base64.NO_WRAP))
-      );
-    } catch (Exception error) {
-      preferences().edit().remove(PEER_PREFIX + nodeId).apply();
-      return null;
-    }
   }
 
   private SharedPreferences preferences() {

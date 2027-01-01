@@ -5,7 +5,7 @@ import { StorageEngine } from '../storage/storage-engine';
 import { AuthStore } from './auth.store';
 import { PasswordStrengthService } from './password-strength.service';
 import { ExpiryReminderService } from './expiry-reminder.service';
-import { WatchVaultSelectionStore } from './watch-vault-selection.store';
+import { WatchVaultSelectionStore, watchVaultPassword } from './watch-vault-selection.store';
 
 @Service()
 export class VaultStore {
@@ -111,7 +111,7 @@ export class VaultStore {
       ),
     );
     if (options.select !== false) this.selectedId.set(item.id);
-    if (item.deletedAt || item.archived || item.template) {
+    if (item.deletedAt || item.archived || item.template || !watchVaultPassword(item)) {
       await this.watchVaultSelections.remove(item.id);
     }
     await this.expiryReminders.scheduleForItem(item, false);

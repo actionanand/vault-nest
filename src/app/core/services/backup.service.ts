@@ -73,8 +73,11 @@ export class BackupService {
         wearOsEnabled: false,
         wearOsPinEnabled: true,
         watchVaultEntryIds: [],
+        watchVaultUsernameEntryIds: undefined,
         watchVaultLastSyncedAt: undefined,
         watchVaultSyncedVersions: {},
+        watchVaultSyncPending: undefined,
+        watchVaultPossibleEntryIds: undefined,
       },
       vaultKey: this.toBase64(rawVaultKey),
       items: await Promise.all(

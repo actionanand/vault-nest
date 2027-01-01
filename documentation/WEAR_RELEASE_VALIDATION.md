@@ -49,11 +49,26 @@ vault. Generate a password, choose a label, save it, and check that the new entr
 and reopen Vault Nest, then reboot the watch and verify the same entry survives. Test confirmed
 deletion on a separate synthetic entry.
 
-Create up to the configured local limit. At the limit the generator is disabled. Test on 192dp
+Tap a preset to save. Verify the first-save notice and its confirmation, then save another
+preset without a prompt. Try a short **Custom label** and reopen **Watch-only storage**.
+Create up to five local entries, then sync fifteen phone entries and confirm the independent
+limits and the twenty-entry total. At the local limit the generator is disabled. Test on 192dp
 and 227dp round devices and with larger text. Verify the round-screen scroll indicator,
 reachability of every action, PIN controls, TalkBack labels and errors, and back navigation.
 Keep `FLAG_SECURE` active. Use screenshots for non-sensitive system or unprotected screens and
 record redacted UI assertions for protected screens. Never capture a revealed password.
+Rename a local entry and check its password is unchanged. Cancel a regeneration, then confirm
+a replacement and verify that the masked entry persists with a different password. Confirm that
+a synced entry exposes no rename, regeneration, or deletion controls. After a successful sync,
+save a local password, repeat sync, reset trust, and clear the phone copies. Verify that local
+edits and passwords persist throughout.
+
+Record cold startup from `adb shell am start -W`, foreground memory from
+`adb shell dumpsys meminfo <package>`, and idle process samples using `adb shell top`.
+Record the build, device and API level, entry counts, and whether the app is foregrounded.
+Use the same state for comparisons. Fixture seeding makes the screenshot build unsuitable for
+startup comparisons. Repeat an unchanged snapshot and confirm the repository does not rewrite
+or re-encrypt the vault. Emulator CPU and memory are diagnostics for that environment.
 
 On a disposable debug QA installation with a free local slot, install the instrumentation APK
 and run the repository tests on the watch. Substitute the instrumented application ID if the
@@ -65,12 +80,18 @@ QA package has a suffix.
 
 ## Verify optional sync on both devices
 
+Use a synthetic login with a username, password, separate email, and notes. Send it with
+**Username and password**, verify the username and masked password on the watch, then send it
+with **Password only** and confirm the username disappears. Verify both times that separate
+email and notes are absent. In **Watch Vault**, confirm **Include username** starts off for
+new selections and changes take effect only after a confirmed sync.
+
 | Exercise                   | Verify on the phone                                                                                                                                                                           | Verify on the watch                                                                              |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Watch app unavailable      | Open **Sent watch credentials**, refresh, and check recovery guidance. Keep the phone selection pending.                                                                                      | The local vault works independently.                                                             |
 | First sync                 | Enable **Settings → Wear OS integration**. Create a synthetic login with a password. Open it and choose **Send to Watch**. Wait for confirmation and check connected and trusted node counts. | Unlock, find the synthetic title, and check **Synced from phone**. The Watch-only entry remains. |
 | Update and remove          | Edit the login and sync again. Remove it from the Watch Vault selection. Confirm each operation.                                                                                              | Check the updated entry, then its removal. The Watch-only entry remains.                         |
-| Loss and return            | Temporarily disconnect the watch and attempt sync. Confirm a recovery message with no updated sync timestamp. Restore connection, refresh, and retry.                                         | Verify the latest change after reconnecting.                                                     |
+| Pending last removal       | Make the watch unavailable, remove the last selected credential, then restart the phone app. Confirm **Pending removal** and the unchanged timestamp. Reconnect and sync the empty selection. | Check that the phone-origin item disappears and the Watch-only entries remain.                   |
 | Foreground and background  | After an operation starts, move the phone to Home, then reopen and inspect the result. Repeat with the watch app backgrounded before sending.                                                 | Confirm storage through the background listener and open the app to verify.                      |
 | Clear synchronized entries | Confirm **Clear Watch Vault** and check selections clear only after acknowledgement.                                                                                                          | Check that synchronized entries disappear and Watch-only entries are still PIN protected.        |
 
@@ -94,11 +115,13 @@ Enter these reproducible steps in the Play Console review instructions for the c
 
 > Vault Nest is a standalone Wear OS app. No account, phone, or internet connection is needed for
 > the watch vault. Launch Vault Nest on the watch and scroll to **Set up on this watch**. Create
-> and confirm a 4–6 digit Watch PIN of your choice. Tap **Generate password**, choose a label,
-> then tap **Save on watch**. Open the saved entry and choose **Show for 10 seconds** or
+> and confirm a 4–6 digit Watch PIN of your choice. Tap **Generate password**, then **Email**.
+> Read the first-save warning and choose **Save this password**. Open the entry and choose **Show for 10 seconds** or
 > **Copy password**. Delete the test entry after checking it. Optional phone sync uses Vault Nest
 > on a paired Android phone. Create a local phone vault, enable **Settings → Wear OS integration**,
-> create a test login, and choose **Send to Watch** from the login.
+> create a test login, and choose **Send to Watch** from the login. Edit the test login, return to
+> **Watch Vault**, and choose **Sync to Watch**. Remove the login from the selection and verify its
+> copy disappears on the watch. Watch-only entries remain local.
 
 In Play Console, read **Policy status** and inspect the version codes in the rejection and
 **App bundle explorer**. In **Test and release**, switch to the **Wear OS** form factor. Check

@@ -1,4 +1,135 @@
-# Vault Nest Wear OS compliance investigation
+# Vault Nest Wear OS 1.0.22 release validation
+
+## Release decision
+
+**Hold Play submission.** The repository identifies Wear code 2009 as previously rejected. The
+latest rejection's artifact code and affected tracks still need confirmation in Play Console.
+Before submitting, verify unused release codes, install both apps from authorized Play test
+tracks, and repeat the standalone and paired checks. Vault Nest Wear has never been publicly
+released through Google Play.
+
+The working branch is `fix/wear-compliance-validation` at base commit `8da758a` with local
+changes. The Android version is 28 / `1.0.22`. The Wear variant is 2010 / `1.0.22-wear.1`.
+The workflows maintain independent counters. The next expected codes are 29 and 2011 if unused.
+
+## What changed
+
+- The first watch screen keeps the mark and setup action inside the round display. The splash
+  displays the brand artwork directly, and the launcher has extra space for the adaptive mask.
+  The phone's unlock card centers its logo and app name.
+- Watch generation uses three one-tap labels (Email, Wi-Fi, Work). Custom labels are limited to
+  24 characters. The first save warns that uninstalling the app, clearing its data, or factory
+  resetting the watch permanently deletes watch-only passwords. **Watch-only storage** reopens
+  that information without a recurring save prompt.
+- Android sends a credential's title and password by default. Users can include the username
+  per credential. Separate email, notes, and other phone fields are excluded. A later
+  password-only sync removes a previously shared username. The watch displays the username
+  only when available.
+- The independent limits are 15 synchronized credentials and five watch-only passwords, for 20
+  total. Watch-only entries require a PIN, stay local, and have no backup or reverse sync.
+  Phone removal and clear affect only phone-origin entries.
+- Phone-origin records are read-only on the watch. Watch-only records can be renamed and
+  regenerated. Replacing a password requires confirmation. Reveal is temporary and deletion
+  requires a second tap.
+- Sync and clear wait for a request-correlated acknowledgement from every known target. The phone
+  retains pending last-item removals across restart and does not advance the confirmed time on
+  failure. A locked or loading vault cannot emit an empty snapshot for a nonempty selection.
+  Real two-watch behavior and recovery after a watch is permanently unpaired still
+  require device testing. An unreachable known target keeps the operation pending.
+- Identical snapshots and clears of an already empty phone partition skip encrypted file writes.
+  Pairing with the same phone key skips preference rewrites. The watch uses its stored public
+  key for pairing, without unwrapping its private key until decryption is needed.
+
+## Evidence
+
+The test pair uses a Pixel 8 and Wear OS Large Round, both API 36, with synthetic data and an
+isolated application ID. The baseline reproduced a PIN-less watch-only save and a failed
+last-item removal that disabled retry. On upgrade the legacy watch-only entry required a new PIN
+before display. The corrected phone persisted the failed last-item removal, then confirmed the
+empty snapshot after restart and reconnect. See the
+[release runbook](WEAR_RELEASE_VALIDATION.md) for the paired test matrix and reviewer steps.
+
+Angular tests passed (22), including 14 Watch Vault service tests. The production web build and
+lint passed. Some Angular component styles exceed the warning budget. Kotlin unit tests passed
+(15) and the backup and migration tests passed (3). The final Wear repository instrumentation
+suite passed (8), including the unchanged snapshot regression. These suites reported no skips.
+Detailed local evidence is under `tmp/wear-compliance/final/`.
+
+The production application ID is `com.actionanand.vaultnest.app`. Both production manifests
+target API 36. The Wear bundle declares the watch feature and `standalone=true`, includes
+ARM64 and x86-64, requests no internet permission, and excludes screenshot and test fixtures.
+Local artifacts use the same test certificate on both apps. Play's app-signing certificate
+must be checked on the delivered APKs. The upload signing identity is distinct from that
+delivery check.
+
+The screenshot collection has original native PNGs, a manifest and a local gallery at
+`tmp/wear-compliance/screenshots/`. Protected watch screens use a separate debug fixture and
+synthetic data. Production capture protection remains active. See
+[screenshot generation and Play requirements](WEAR_SCREENSHOTS.md).
+
+## Build files and review
+
+Local APKs and AABs are in `tmp/wear-compliance/final/artifacts/`. Match the four
+`*-release.apk` and `*-release.aab` files to the hashes in
+`tmp/wear-compliance/final/release.sha256`. The adjacent `*-qa-*` and
+`wear-screenshot-qa.apk` builds are emulator fixtures. Uploading requires builds signed with
+the authorized upload key and unused release codes. The required production package and
+delivered app-signing identities are checked again on the Play test tracks.
+
+| Area                                                    | Files to review                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Android selection, PIN preference, and status           | `watch-vault.service.ts`, `watch-vault-selection.store.ts`, `vault.store.ts`, Watch Vault and Settings components                    |
+| Per-credential sharing and unlock layout                | Credential Details component, `auth.scss`, vault preferences and backup serialization                                                |
+| Paired message transport and scoped credential transfer | `scripts/android/WatchVaultPlugin.java.template`, `WatchVaultListenerService.kt`, `ProtocolSecurity.kt`, Wear manifest               |
+| Wear protection, independent limits, and local editor   | `WatchVaultRepository.kt`, `MainActivity.kt`, `watch-vault.environment.ts`, Wear Gradle build and splash resources                   |
+| Regression coverage and screenshots                     | Angular service and component specs, Wear unit and repository tests, screenshot build type, capture and release verification scripts |
+
+Suggested commit message `Finalize standalone and paired Wear Vault for 1.0.22`.
+The audit leaves the source changes in the working tree on the existing branch.
+
+## Emulator observations
+
+The 227dp setup screen keeps the entire logo and button inside the round display. A density
+override on the same AVD simulated 192dp at default text and at 1.15× font scale. The setup
+button was reachable and opened the PIN screen. The density and font were restored.
+
+ADB sampled a cold start into the PIN screen with five watch-only records on the 227dp API 36
+QA watch. Three `am start -W` totals were 568, 529 and 495 ms (median 529 ms). PSS was
+63,808 kB on the foreground PIN screen and 62,102 kB five seconds after Home. Both sampled
+`top` readings were 0.0% CPU, with process CPU time advancing from 2.13 to 2.22 seconds across
+the sampling interval. No foreground service was listed for the app in the background sample.
+These are emulator measurements on the candidate before the final unchanged-snapshot write
+fix. They do not quantify physical watch battery use or unloaded-to-full speedups.
+
+| Acceptance scenario                                      | Result     | Evidence                                                                                                                                                                |
+| -------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Five local passwords including one custom label          | PASS       | Paired watch QA app showed `5 / 5 watch only` and disabled generation.                                                                                                  |
+| One-time disclosure and later one-tap saves              | PASS       | Verified the warning during the first new save and subsequent presets without it.                                                                                       |
+| Watch-only rename and confirmed regeneration             | PASS       | The watch showed the updated label and confirmed saving a replacement. Repository tests check that phone-origin records cannot be edited or deleted locally.            |
+| Temporary reveal                                         | PASS       | The running watch switched to the reveal state and returned to the masked state after the timer.                                                                        |
+| Android sharing options                                  | PASS       | Paired run showed a supplied username, then removed it after a password-only transfer. Separate email and notes did not appear.                                         |
+| Pending final removal across restart                     | PASS       | Earlier candidate kept retry enabled and removed the final synchronized item after reconnect.                                                                           |
+| Full capacity and ownership at the repository boundary   | PASS       | Instrumentation exercised 15 synchronized and five watch-only records together, rejection of over-capacity writes, and preservation of watch-only records during clear. |
+| Full 15-entry transfer on the paired emulators           | FAIL       | The phone selected 15 and found the compatible watch, but timed out on pairing or storage acknowledgement. The confirmed time did not advance.                          |
+| Repeated full sync in the background and clear of all 15 | NOT TESTED | The paired emulator vault did not reach a confirmed full transfer. Repository tests cover repeat and clear semantics.                                                   |
+| Round onboarding                                         | PASS       | 227dp native and simulated 192dp with enlarged text.                                                                                                                    |
+| Fresh standalone setup with both radios off              | NOT TESTED | The fixture reached PIN setup with both radios off. The automated flow did not complete PIN confirmation.                                                               |
+| Complete TalkBack and physical small-watch coverage      | NOT TESTED | The available watch was the large round AVD.                                                                                                                            |
+| Physical battery and thermals                            | NOT TESTED | ADB provided emulator timing, memory, and CPU samples.                                                                                                                  |
+| Multiple simultaneous physical watches                   | NOT TESTED | The available setup had one paired watch.                                                                                                                               |
+| Play-installed validation                                | NOT TESTED | The test APKs were locally signed and installed through ADB.                                                                                                            |
+
+Local release readiness is **NO-GO** until the full paired transfer and the repeat/clear
+journey are confirmed. The diagnostic build observed small pairing requests reaching the
+watch during a failed attempt. It did not observe a subsequent sync message in that run.
+Restarting both AVDs and testing the Data Layer request variant did not establish a reliable
+transfer. The final build uses the message transport that passed the individual credential
+and pending-removal exercises. No diagnostic build or logging ships in the release artifacts.
+
+## Previous investigation through code 2010
+
+The following records describe the earlier investigation and candidate. Refer to the sections
+above for the current release decision and version.
 
 ## Release decision
 

@@ -421,8 +421,8 @@ export class PasswordGeneratorService {
     }
 
     const groupCount = Math.min(segments.length, digitCount);
-    const selectedIndexes = [0];
-    if (groupCount > 1) selectedIndexes.push(segments.length - 1);
+    const selectedIndexes = [segments.length - 1];
+    if (groupCount > 1) selectedIndexes.push(0);
     const middleIndexes = Array.from(
       { length: Math.max(0, segments.length - 2) },
       (_, index) => index + 1,

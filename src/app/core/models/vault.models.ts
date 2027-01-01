@@ -94,8 +94,11 @@ export interface VaultPreferences {
   readonly wearOsEnabled: boolean;
   readonly wearOsPinEnabled: boolean;
   readonly watchVaultEntryIds: readonly string[];
+  readonly watchVaultUsernameEntryIds?: readonly string[];
   readonly watchVaultLastSyncedAt?: string;
   readonly watchVaultSyncedVersions: Readonly<Record<string, string>>;
+  readonly watchVaultSyncPending?: boolean;
+  readonly watchVaultPossibleEntryIds?: readonly string[];
 }
 
 export const DEFAULT_PREFERENCES: VaultPreferences = {

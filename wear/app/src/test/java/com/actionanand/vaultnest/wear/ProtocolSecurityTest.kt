@@ -6,6 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 import javax.crypto.AEADBadTagException
 
 class ProtocolSecurityTest {
@@ -46,6 +49,38 @@ class ProtocolSecurityTest {
         assertThrows(IllegalArgumentException::class.java) {
             WatchPayloadValidator.validateClear(99)
         }
+    }
+
+    @Test
+    fun wireOperationsRequireACanonicalCorrelatedRequestId() {
+        val id = UUID.randomUUID().toString()
+        val request = JSONObject().put("version", WatchProtocol.VERSION).put("requestId", id)
+        assertEquals(id, WatchWirePayload.requestId(request))
+        assertThrows(IllegalArgumentException::class.java) {
+            WatchWirePayload.requestId(request.put("requestId", "malformed"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            WatchWirePayload.requestId(request.put("requestId", id).put("version", "2"))
+        }
+    }
+
+    @Test
+    fun wireSnapshotsAcceptEmptySelectionsAndRejectInvalidEntries() {
+        val request = JSONObject().put("entries", JSONArray())
+        assertTrue(WatchWirePayload.entries(request, maximum).isEmpty())
+        val record = JSONObject()
+            .put("id", "phone-id")
+            .put("title", "Test account")
+            .put("username", "")
+            .put("password", "Synthetic fixture")
+            .put("updatedAt", "")
+            .put("origin", "WATCH")
+        request.put("entries", JSONArray().put(record))
+        assertEquals(WatchEntryOrigin.PHONE, WatchWirePayload.entries(request, maximum).single().origin)
+        request.put("entries", JSONArray().put(record).put(record))
+        assertThrows(IllegalArgumentException::class.java) { WatchWirePayload.entries(request, maximum) }
+        request.put("entries", JSONArray().put(record.put("password", 1)))
+        assertThrows(ClassCastException::class.java) { WatchWirePayload.entries(request, maximum) }
     }
 
     @Test
