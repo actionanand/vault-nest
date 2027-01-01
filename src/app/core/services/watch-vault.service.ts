@@ -1,4 +1,4 @@
-import { Service, computed, inject, signal } from '@angular/core';
+import { InjectionToken, Service, computed, inject, signal } from '@angular/core';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { VaultItem } from '../models/vault.models';
 import { VaultStore } from './vault.store';
@@ -10,6 +10,7 @@ export interface WatchStatus {
   readonly nodeCount: number;
   readonly pairedNodeCount: number;
   readonly lastAcknowledgedAt?: string;
+  readonly connectionHint?: string;
 }
 
 interface WatchSyncResult {
@@ -36,11 +37,15 @@ interface WatchTransferEntry {
   readonly updatedAt: string;
 }
 
-const NativeWatchVault = registerPlugin<WatchVaultNativePlugin>('WatchVault');
+export const WATCH_VAULT_NATIVE = new InjectionToken<WatchVaultNativePlugin>('WatchVault bridge', {
+  providedIn: 'root',
+  factory: () => registerPlugin<WatchVaultNativePlugin>('WatchVault'),
+});
 
 @Service()
 export class WatchVaultService {
   private readonly vault = inject(VaultStore);
+  private readonly native = inject(WATCH_VAULT_NATIVE);
   readonly selections = inject(WatchVaultSelectionStore);
   readonly status = signal<WatchStatus>({
     available: Capacitor.getPlatform() === 'android',
@@ -104,18 +109,20 @@ export class WatchVaultService {
       this.message.set('Watch synchronization is available in the Android app.');
       return false;
     }
-    const entries = this.selectedItems().map((item) => this.transferEntry(item));
+    if (this.busy()) return false;
+    const selected = this.selectedItems();
+    const entries = selected.map((item) => this.transferEntry(item));
     if (entries.length > this.selections.maxEntries) throw new Error('Watch Vault limit exceeded.');
     this.busy.set(true);
     this.message.set('');
     try {
-      const result = await NativeWatchVault.sync({
+      const result = await this.native.sync({
         entries,
         pinRequired: this.selections.pinEnabled(),
       });
       const syncedAt = new Date().toISOString();
-      await this.selections.markSynced(this.selectedItems(), syncedAt);
-      this.message.set(`Watch Vault sync sent successfully: ${result.count} passwords.`);
+      await this.selections.markSynced(selected, syncedAt);
+      this.message.set(`Watch confirmed sync: ${result.count} passwords.`);
       await this.refreshStatus();
       return true;
     } catch (error: unknown) {
@@ -142,10 +149,11 @@ export class WatchVaultService {
   }
 
   async clearWatch(): Promise<void> {
+    if (this.busy()) return;
     this.busy.set(true);
     this.message.set('');
     try {
-      if (this.isAndroid()) await NativeWatchVault.clear();
+      if (this.isAndroid()) await this.native.clear();
       await this.selections.clear();
       this.message.set('Watch Vault was cleared.');
       await this.refreshStatus();
@@ -158,20 +166,24 @@ export class WatchVaultService {
 
   async resetPairing(): Promise<void> {
     if (!this.isAndroid()) return;
-    await NativeWatchVault.reset();
+    await this.native.reset();
     await this.selections.markSyncRequired();
-    this.message.set(
-      'Phone-side watch trust was reset. Reset the watch locally before pairing again.',
-    );
+    this.message.set('Phone-side watch trust was reset. Sync again to reconnect securely.');
     await this.refreshStatus();
   }
 
   async refreshStatus(): Promise<void> {
     if (!this.isAndroid()) return;
     try {
-      this.status.set(await NativeWatchVault.getStatus());
+      this.status.set(await this.native.getStatus());
     } catch {
-      this.status.set({ available: true, connected: false, nodeCount: 0, pairedNodeCount: 0 });
+      this.status.set({
+        available: true,
+        connected: false,
+        nodeCount: 0,
+        pairedNodeCount: 0,
+        connectionHint: 'Watch status is unavailable. Check Google Play services and refresh.',
+      });
     }
   }
 

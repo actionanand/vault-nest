@@ -39,8 +39,10 @@ and only local deletion or **Erase Watch Vault** can remove them.
 3. Manage the phone-selected set in **Watch Vault** or **Sent watch credentials**.
 
 Phone and Wear use application ID `com.actionanand.vaultnest.app` and the same signing identity,
-which the Wearable Data Layer requires. Transport payloads are additionally encrypted. Sync is
-optional and the Wear manifest declares `com.google.android.wearable.standalone=true`.
+which the Wearable Data Layer requires. Transport payloads are additionally encrypted. The phone
+marks a change as synced only after each targeted watch confirms storing it. Update both apps
+before testing sync with a replacement release. Sync is optional and the Wear manifest declares
+`com.google.android.wearable.standalone=true`.
 
 ## Build, version, and artifacts
 
@@ -75,8 +77,9 @@ OS 3+ devices, including large fonts.
 
 ## Play submission
 
-Replace rejected Wear version `2009` on every active internal, closed, open, and production track.
-Do not leave the rejected artifact active on another track. Suggested listing text:
+Confirm affected versions against the Play Console rejection. Replace rejected artifacts on each
+affected Wear OS track. Follow the [Wear release validation runbook](WEAR_RELEASE_VALIDATION.md)
+for track and reviewer instructions. Suggested listing text follows.
 
 > Vault Nest works independently on your Wear OS watch. Create a Watch PIN, generate and securely
 > store passwords locally, or optionally synchronize selected credentials from the Vault Nest
@@ -85,13 +88,11 @@ Do not leave the rejected artifact active on another track. Suggested listing te
 Give reviewers this exact path: launch → **Set up on this watch** → create PIN →
 **Generate password** → save → open → reveal/copy → delete.
 
-Do not reuse older review instructions that ask the reviewer to connect a phone. In Play Console
-**App access** and release notes, state that no account, phone, or special access is required. If an
-older non-compliant Wear artifact remains active on another track, move it to **Not included**.
-
-Target API is not the cause of the version 2009 rejection: the final artifact targets API 36, while
-the current Wear requirement is API 34 or higher. The rejection text identifies the companion-app
-classification/path instead.
+State in Play Console **App access** that standalone setup uses a PIN created during review.
+The repository archives for Wear codes 2009 and 2010 both declare standalone and target API 36.
+Version 2009 still exposed a companion setup route. Version 2010 removed that route, but its
+Android Keystore configuration prevented saving a generated password. See the
+[compliance investigation](WEAR_COMPLIANCE_REPORT.md) for the reproduction and release evidence.
 
 Official references: [Wear OS app quality](https://developer.android.com/docs/quality-guidelines/wear-app-quality),
 [Wear scrolling surfaces](https://developer.android.com/design/ui/wear/guides/surfaces/apps), and

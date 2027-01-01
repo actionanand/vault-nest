@@ -121,6 +121,9 @@
         </dd>
       </div>
     </dl>
+    @if (watchVault.status().connectionHint; as hint) {
+      <p class="platform-note" role="status">{{ hint }}</p>
+    }
     <div class="connection-actions">
       <button
         class="primary-button"
@@ -232,7 +235,7 @@
     [open]="resetOpen()"
     dialogId="reset-watch-trust"
     title="Reset watch trust?"
-    message="The phone-side pairing keys and trusted watch records will be removed. Reset the Watch Vault locally too before pairing again."
+    message="The phone will forget its pairing keys and reconnect securely the next time you sync."
     acknowledgementLabel="I understand that a fresh secure pairing will be required."
     confirmLabel="Reset trust"
     iconName="watch"

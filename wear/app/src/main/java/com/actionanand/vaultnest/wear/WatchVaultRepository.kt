@@ -5,9 +5,16 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -37,9 +44,12 @@ data class WatchEntry(
 
 data class PinResult(val success: Boolean, val waitMillis: Long = 0)
 
-class WatchVaultRepository(private val context: Context) {
+class WatchVaultRepository private constructor(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
     private val vaultFile = File(context.filesDir, "watch-vault-v1.enc")
+    private val temporaryVaultFile = File(context.filesDir, "watch-vault-v1.tmp")
+    private val entryChanges = MutableStateFlow(0)
+    val entryRevision = entryChanges.asStateFlow()
 
     @Synchronized
     fun entries(): List<WatchEntry> {
@@ -60,14 +70,26 @@ class WatchVaultRepository(private val context: Context) {
             BuildConfig.WATCH_VAULT_MAX_ENTRIES,
             BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
         )
-        val temporary = File(context.filesDir, "watch-vault-v1.tmp")
-        temporary.writeBytes(encryptAtRest(WatchEntryCodec.encode(entries).toByteArray(StandardCharsets.UTF_8), "watch-vault-records-v1"))
-        check(temporary.renameTo(vaultFile) || temporary.copyTo(vaultFile, overwrite = true).let { temporary.delete(); true })
+        val encrypted = encryptAtRest(
+            WatchEntryCodec.encode(entries).toByteArray(StandardCharsets.UTF_8),
+            "watch-vault-records-v1",
+        )
+        try {
+            FileOutputStream(temporaryVaultFile).use { output ->
+                output.write(encrypted)
+                output.fd.sync()
+            }
+            Files.move(temporaryVaultFile.toPath(), vaultFile.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            temporaryVaultFile.delete()
+        }
+        entryChanges.update { it + 1 }
     }
 
     @Synchronized
     fun clearEntries() {
-        if (vaultFile.exists()) vaultFile.delete()
+        if (vaultFile.exists()) check(vaultFile.delete()) { "Watch Vault could not be erased" }
+        entryChanges.update { it + 1 }
     }
 
     @Synchronized
@@ -114,8 +136,9 @@ class WatchVaultRepository(private val context: Context) {
         if (!integrationConfigured()) setPinRequired(required)
     }
 
+    @Synchronized
     fun setPinRequired(required: Boolean) {
-        if (!required && runCatching { entries().any { it.origin == WatchEntryOrigin.WATCH } }.getOrDefault(false)) {
+        if (!required && runCatching { entries().any { it.origin == WatchEntryOrigin.WATCH } }.getOrDefault(true)) {
             preferences.edit().putBoolean(PIN_REQUIRED, true).apply()
             return
         }
@@ -174,6 +197,7 @@ class WatchVaultRepository(private val context: Context) {
         return PinResult(false, delay)
     }
 
+    @Synchronized
     fun resetAll() {
         clearEntries()
         preferences.edit().clear().apply()
@@ -188,6 +212,7 @@ class WatchVaultRepository(private val context: Context) {
         preferences.edit().putString("$PHONE_KEY_PREFIX$nodeId", Base64.encodeToString(key.encoded, Base64.NO_WRAP)).apply()
     }
 
+    @Synchronized
     fun ownTransportKeyPair(): KeyPair {
         val publicValue = preferences.getString(PAIR_PUBLIC, null)
         val privateValue = preferences.getString(PAIR_PRIVATE, null)
@@ -251,13 +276,12 @@ class WatchVaultRepository(private val context: Context) {
         decryptWithKey(envelope, key(AT_REST_ALIAS), aad)
 
     private fun encryptWithKey(plaintext: ByteArray, key: SecretKey, aad: String): ByteArray {
-        val iv = ByteArray(12).also(RANDOM::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD(aad.toByteArray(StandardCharsets.UTF_8))
         return JSONObject()
             .put("version", 1)
-            .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+            .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .put("ciphertext", Base64.encodeToString(cipher.doFinal(plaintext), Base64.NO_WRAP))
             .toString().toByteArray(StandardCharsets.UTF_8)
     }
@@ -307,6 +331,14 @@ class WatchVaultRepository(private val context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var instance: WatchVaultRepository? = null
+
+        fun getInstance(context: Context): WatchVaultRepository =
+            instance ?: synchronized(this) {
+                instance ?: WatchVaultRepository(context.applicationContext).also { instance = it }
+            }
+
         private const val PREFERENCES = "vault_nest_wear_v1"
         private const val PIN_SALT = "pin_salt"
         private const val PIN_HASH = "pin_hash"

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,7 +79,7 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        repository = WatchVaultRepository(applicationContext)
+        repository = WatchVaultRepository.getInstance(applicationContext)
         setContent {
             val currentRevision = repositoryRevision
             var localSetupStarted by rememberSaveable { mutableStateOf(false) }
@@ -323,16 +327,19 @@ private fun VaultScreen(
     var entries by remember { mutableStateOf(emptyList<WatchEntry>()) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var generatorOpen by rememberSaveable { mutableStateOf(false) }
+    var saveBusy by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var resetBusy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val entryRevision by repository.entryRevision.collectAsState()
 
-    LaunchedEffect(repositoryRevision) {
+    LaunchedEffect(repositoryRevision, entryRevision) {
         val loadedEntries = withContext(Dispatchers.IO) {
             runCatching(repository::entries)
         }
         entries = loadedEntries.getOrElse {
-            message = "Stored credentials could not be opened. Reset the Watch Vault and sync again."
+            message = "Stored credentials could not be opened. Reopen Vault Nest and try again."
             emptyList()
         }
     }
@@ -365,8 +372,12 @@ private fun VaultScreen(
 
     if (generatorOpen) {
         PasswordGeneratorScreen(
+            saving = saveBusy,
+            saveError = saveError,
             onCancel = { generatorOpen = false },
             onSave = { label, password ->
+                saveBusy = true
+                saveError = false
                 scope.launch {
                     val entry = WatchEntry(
                         id = "watch-${UUID.randomUUID()}",
@@ -379,13 +390,14 @@ private fun VaultScreen(
                     val result = runCatching {
                         withContext(Dispatchers.IO) { repository.addWatchEntry(entry) }
                     }
+                    saveBusy = false
                     result.fold(
                         onSuccess = {
-                            entries = entries + entry
+                            entries = entries.filterNot { it.id == entry.id } + entry
                             generatorOpen = false
                             message = "Password saved on this watch."
                         },
-                        onFailure = { message = "Local password limit reached." },
+                        onFailure = { saveError = true },
                     )
                 }
             },
@@ -439,7 +451,10 @@ private fun VaultScreen(
             Chip(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = entries.count { it.origin == WatchEntryOrigin.WATCH } < BuildConfig.WATCH_VAULT_MAX_LOCAL_ENTRIES,
-                onClick = { generatorOpen = true },
+                onClick = {
+                    saveError = false
+                    generatorOpen = true
+                },
                 label = { Text("Generate password") },
                 secondaryLabel = { Text("Saved only on this watch") },
             )
@@ -510,7 +525,12 @@ private fun VaultScreen(
 }
 
 @Composable
-private fun PasswordGeneratorScreen(onCancel: () -> Unit, onSave: (String, String) -> Unit) {
+private fun PasswordGeneratorScreen(
+    saving: Boolean,
+    saveError: Boolean,
+    onCancel: () -> Unit,
+    onSave: (String, String) -> Unit,
+) {
     val labels = listOf("Email", "Wi-Fi", "Banking", "Work", "Watch password")
     var selectedLabel by rememberSaveable { mutableStateOf(labels.first()) }
     var password by remember { mutableStateOf(WatchPasswordGenerator.generate()) }
@@ -528,6 +548,7 @@ private fun PasswordGeneratorScreen(onCancel: () -> Unit, onSave: (String, Strin
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
                 onClick = { password = WatchPasswordGenerator.generate() },
                 label = { Text("Regenerate") },
             )
@@ -536,6 +557,7 @@ private fun PasswordGeneratorScreen(onCancel: () -> Unit, onSave: (String, Strin
         items(labels) { label ->
             Chip(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
                 onClick = { selectedLabel = label },
                 label = { Text(if (selectedLabel == label) "✓ $label" else label) },
                 colors = if (selectedLabel == label) {
@@ -545,16 +567,27 @@ private fun PasswordGeneratorScreen(onCancel: () -> Unit, onSave: (String, Strin
                 },
             )
         }
+        if (saveError) {
+            item {
+                Text(
+                    "Password could not be saved. Try again.",
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
                 onClick = { onSave(selectedLabel, password) },
-                label = { Text("Save on watch") },
+                label = { Text(if (saving) "Saving…" else "Save on watch") },
             )
         }
         item {
             Chip(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !saving,
                 onClick = onCancel,
                 label = { Text("Cancel") },
                 colors = ChipDefaults.secondaryChipColors(),

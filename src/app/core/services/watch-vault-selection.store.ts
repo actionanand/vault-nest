@@ -97,9 +97,7 @@ export class WatchVaultSelectionStore {
   }
 
   async markSynced(items: readonly VaultItem[], syncedAt: string): Promise<void> {
-    const versions = Object.fromEntries(
-      items.filter((item) => this.contains(item.id)).map((item) => [item.id, item.updatedAt]),
-    );
+    const versions = Object.fromEntries(items.map((item) => [item.id, item.updatedAt]));
     this.syncedVersions.set(versions);
     this.lastSyncedAt.set(syncedAt);
     await this.persist();

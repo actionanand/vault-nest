@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets
 
 class WatchVaultListenerService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
-        val repository = WatchVaultRepository(applicationContext)
+        val repository = WatchVaultRepository.getInstance(applicationContext)
         when (event.path) {
             WatchProtocol.PAIR_REQUEST -> handlePairRequest(repository, event.sourceNodeId, event.data)
             WatchProtocol.SYNC -> handleSync(repository, event)
@@ -21,7 +21,7 @@ class WatchVaultListenerService : WearableListenerService() {
     }
 
     override fun onDataChanged(events: DataEventBuffer) {
-        val repository = WatchVaultRepository(applicationContext)
+        val repository = WatchVaultRepository.getInstance(applicationContext)
         for (event in events) {
             if (event.type != DataEvent.TYPE_CHANGED) continue
             val item = event.dataItem
@@ -69,10 +69,12 @@ class WatchVaultListenerService : WearableListenerService() {
     }
 
     private fun handleSync(repository: WatchVaultRepository, event: MessageEvent) {
+        var requestId = ""
         runCatching {
             val plaintext = repository.decryptTransport(event.path, event.sourceNodeId, event.data)
             val payload = JSONObject(String(plaintext, StandardCharsets.UTF_8))
             require(payload.getInt("version") == WatchProtocol.VERSION)
+            requestId = payload.optString("requestId")
             val pinRequired = payload.optBoolean("pinRequired", true)
             val entriesJson = payload.getJSONArray("entries")
             require(entriesJson.length() <= BuildConfig.WATCH_VAULT_MAX_ENTRIES)
@@ -91,25 +93,28 @@ class WatchVaultListenerService : WearableListenerService() {
                     )
                 }
             }
-            repository.setPinRequired(pinRequired)
             repository.replacePhoneEntries(entries)
-            acknowledge(event.sourceNodeId, "synced", entries.size)
-        }.onFailure { acknowledge(event.sourceNodeId, "rejected", 0) }
+            repository.setPinRequired(pinRequired)
+            acknowledge(event.sourceNodeId, requestId, "synced", entries.size)
+        }.onFailure { acknowledge(event.sourceNodeId, requestId, "rejected", 0) }
     }
 
     private fun handleClear(repository: WatchVaultRepository, event: MessageEvent) {
+        var requestId = ""
         runCatching {
             val plaintext = repository.decryptTransport(event.path, event.sourceNodeId, event.data)
             val payload = JSONObject(String(plaintext, StandardCharsets.UTF_8))
             WatchPayloadValidator.validateClear(payload.getInt("version"))
+            requestId = payload.optString("requestId")
             repository.clearPhoneEntries()
-            acknowledge(event.sourceNodeId, "cleared", 0)
-        }.onFailure { acknowledge(event.sourceNodeId, "rejected", 0) }
+            acknowledge(event.sourceNodeId, requestId, "cleared", 0)
+        }.onFailure { acknowledge(event.sourceNodeId, requestId, "rejected", 0) }
     }
 
-    private fun acknowledge(nodeId: String, status: String, count: Int) {
+    private fun acknowledge(nodeId: String, requestId: String, status: String, count: Int) {
         val acknowledgement = JSONObject()
             .put("version", WatchProtocol.VERSION)
+            .put("requestId", requestId)
             .put("status", status)
             .put("count", count)
             .put("timestamp", System.currentTimeMillis())
